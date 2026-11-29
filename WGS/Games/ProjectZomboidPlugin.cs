@@ -1,8 +1,10 @@
+using System.IO;
+using System.Text.RegularExpressions;
 using WGS.Models;
 
 namespace WGS.Games;
 
-public class ProjectZomboidPlugin : GamePluginBase, IWorkshopPlugin, IA2SQueryPlugin
+public class ProjectZomboidPlugin : GamePluginBase, IWorkshopPlugin, IA2SQueryPlugin, ISelfUpdatingModsPlugin
 {
     public override string GameId          => "projectzomboid";
     public override string GameName        => "Project Zomboid";
@@ -36,6 +38,68 @@ public class ProjectZomboidPlugin : GamePluginBase, IWorkshopPlugin, IA2SQueryPl
     // reference, not just assumed. StopAsync sends this and gives the process a few seconds to
     // exit on its own before falling back to the kill it always did.
     public override string[]? GetRconStopCommand(GameServer server) => ["quit"];
+
+    // The server downloads the items listed in its profile ini itself, and refreshes outdated ones when it starts.
+    public Dictionary<ulong, long> GetInstalledWorkshopMods(GameServer server)
+    {
+        var result = new Dictionary<ulong, long>();
+        var ini = Path.Combine(GetDataDirectory(server), "Server", ProfileName(server) + ".ini");
+        var acf = Path.Combine(server.InstallPath, "steamapps", "workshop", $"appworkshop_{WorkshopAppId}.acf");
+        if (!File.Exists(ini) || !File.Exists(acf)) return result;
+
+        var line = File.ReadLines(ini).LastOrDefault(l => l.StartsWith("WorkshopItems=", StringComparison.OrdinalIgnoreCase));
+        if (line == null) return result;
+        var wanted = new HashSet<ulong>();
+        foreach (var part in line[(line.IndexOf('=') + 1)..].Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            if (ulong.TryParse(part, out var id)) wanted.Add(id);
+
+        // Only the "installed" block: the details block further down also holds times of versions not downloaded yet.
+        var block = Regex.Match(File.ReadAllText(acf), "\"WorkshopItemsInstalled\"\\s*\\{(?<items>(\\s*\"\\d+\"\\s*\\{[^{}]*\\})*)");
+        foreach (Match item in Regex.Matches(block.Groups["items"].Value, "\"(?<id>\\d+)\"\\s*\\{(?<body>[^{}]*)\\}"))
+        {
+            var time = Regex.Match(item.Groups["body"].Value, "\"timeupdated\"\\s*\"(?<t>\\d+)\"");
+            if (time.Success && ulong.TryParse(item.Groups["id"].Value, out var id) && wanted.Contains(id))
+                result[id] = long.Parse(time.Groups["t"].Value);
+        }
+        return result;
+    }
+
+    /// <summary>What a backup of this server holds from its data folder: its world, player accounts and settings.
+    /// Only this profile's own files: the folder can also hold other servers and the games of someone who plays on this PC.</summary>
+    public IEnumerable<string> GetBackupPaths(GameServer s)
+    {
+        var profile = BackupProfileName(s);
+        var data = GetDataDirectory(s);
+        yield return Path.Combine(data, "Saves", "Multiplayer", profile);
+        foreach (var suffix in new[] { ".db", ".db-journal", ".db-wal" })
+            yield return Path.Combine(data, "db", profile + suffix);
+        foreach (var suffix in new[] { ".ini", "_SandboxVars.lua", "_spawnpoints.lua", "_spawnregions.lua" })
+            yield return Path.Combine(data, "Server", profile + suffix);
+    }
+
+    /// <summary>The profile name, checked: an empty or path-like one would reach into other worlds.</summary>
+    public string BackupProfileName(GameServer s)
+    {
+        var profile = ProfileName(s).Trim();
+        if (profile.Length == 0 || profile.Trim('.').Length == 0 || profile.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+            throw new InvalidOperationException($"\"{profile}\" is not a usable Project Zomboid server profile name — check \"Server profile name\" in the server's settings.");
+        return profile;
+    }
+
+    // Where the server keeps its settings: -cachedir= from the custom arguments, otherwise %UserProfile%\Zomboid.
+    public static string GetDataDirectory(GameServer s)
+    {
+        var m = Regex.Match(s.CustomArgs ?? "", "\"-cachedir=(?<d>[^\"]*)\"|-cachedir=(\"(?<d>[^\"]*)\"|(?<d>\\S+))");
+        return m.Success && m.Groups["d"].Value.Length > 0
+            ? Path.GetFullPath(m.Groups["d"].Value, s.InstallPath)
+            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Zomboid");
+    }
+
+    private string ProfileName(GameServer s)
+    {
+        var m = Regex.Match(s.CustomArgs ?? "", "(^|\\s)-servername\\s+(\"(?<n>[^\"]+)\"|(?<n>\\S+))");
+        return m.Success ? m.Groups["n"].Value : S(s, "identity", "servertest");
+    }
 
     public override string BuildStartArguments(GameServer s)
     {

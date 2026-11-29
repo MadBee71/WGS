@@ -28,6 +28,9 @@ public interface IGamePlugin
     bool UseNativeConsole { get; }
     bool UseCtrlCStop { get; }
     int CtrlCStopTimeoutSeconds { get; }
+    /// <summary>How long Stop waits for the server to exit after <see cref="GetStopCommand"/> before killing it.
+    /// Games that save a world on that command need much longer than the default.</summary>
+    int StopCommandTimeoutSeconds => 5;
     /// <summary>When true, steam://connect uses ServerPort instead of QueryPort (e.g. Palworld).</summary>
     bool UseGamePortForConnect { get; }
 

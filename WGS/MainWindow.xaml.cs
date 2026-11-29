@@ -73,7 +73,7 @@ public partial class MainWindow : Window
         var dlg = new WGS.Views.CloseDialog { Owner = this };
         dlg.ShowDialog();
         if (dlg.Result == WGS.Views.CloseDialog.CloseResult.Close)
-            System.Windows.Application.Current.Shutdown();
+            _ = App.ExitAsync();
         else if (dlg.Result == WGS.Views.CloseDialog.CloseResult.Minimize)
         {
             Hide();

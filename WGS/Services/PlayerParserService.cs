@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using WGS.Models;
 
@@ -33,30 +34,34 @@ public static class PlayerParserService
     }
 
     // ── Rust: "playerlist"-komento ────────────────────────────────────────────
-    // JSON-taulukko: [{"DisplayName":"X","SteamID":123,"Ping":45,"ConnectedSeconds":120}, ...]
+    // JSON: [{"SteamID":"765...","OwnerSteamID":"0","DisplayName":"X","Ping":45,...,"ConnectedSeconds":120,...}, ...]
     public static List<OnlinePlayer> ParseRustPlayerList(string response)
     {
         var result = new List<OnlinePlayer>();
         try
         {
-            // Simple regex-based parser — no Newtonsoft dependency needed here
-            var entries = Regex.Matches(response,
-                @"\{[^}]*""DisplayName""\s*:\s*""(?<name>[^""]*)""\s*,\s*" +
-                @"""SteamID""\s*:\s*(?<steam>\d+)\s*,\s*" +
-                @"""Ping""\s*:\s*(?<ping>\d+)\s*,\s*" +
-                @"""ConnectedSeconds""\s*:\s*(?<time>\d+)");
-            foreach (Match m in entries)
+            var start = response.IndexOf('[');
+            var end = response.LastIndexOf(']');
+            if (start < 0 || end <= start) return result;
+            using var json = JsonDocument.Parse(response[start..(end + 1)]);
+            foreach (var player in json.RootElement.EnumerateArray())
             {
+                if (player.ValueKind != JsonValueKind.Object) continue;
+                string Text(string name) => player.TryGetProperty(name, out var v)
+                    ? v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : v.GetRawText() : "";
+                int Number(string name) => double.TryParse(Text(name), System.Globalization.CultureInfo.InvariantCulture, out var n) ? (int)n : 0;
+                var steamId = Text("SteamID");
+                if (steamId.Length == 0) continue;
                 result.Add(new OnlinePlayer
                 {
-                    Name             = m.Groups["name"].Value,
-                    SteamId          = m.Groups["steam"].Value,
-                    Ping             = int.TryParse(m.Groups["ping"].Value, out var p) ? p : 0,
-                    ConnectedSeconds = int.TryParse(m.Groups["time"].Value, out var t) ? t : 0,
+                    Name             = Text("DisplayName"),
+                    SteamId          = steamId,
+                    Ping             = Number("Ping"),
+                    ConnectedSeconds = Number("ConnectedSeconds"),
                 });
             }
         }
-        catch { }
+        catch (JsonException) { }
         return result;
     }
 

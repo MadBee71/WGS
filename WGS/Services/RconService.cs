@@ -1,6 +1,12 @@
 using System.IO;
 using System.Net.Sockets;
+using System.Net.WebSockets;
 using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using System.Threading.Channels;
+using WGS.Games;
+using WGS.Models;
 
 namespace WGS.Services;
 
@@ -15,6 +21,9 @@ public enum RconProtocol
     /// <summary>BattlEye RCON (UDP) used by Arma Reforger, DayZ, Arma 3.
     /// Login and commands are framed as BE + CRC32 + 0xFF + type + payload packets.</summary>
     BattlEyeUdp,
+    /// <summary>Rust's WebSocket RCON (rcon.web, its default): the password is the address path and commands and
+    /// replies are JSON messages.</summary>
+    RustWeb,
 }
 
 /// <summary>
@@ -51,8 +60,23 @@ public class RconService : IDisposable
 
     public RconService(RconProtocol protocol = RconProtocol.SourceTcp) => _protocol = protocol;
 
+    /// <summary>Which of the protocols a server speaks.</summary>
+    public static RconProtocol ProtocolFor(IGamePlugin? plugin, GameServer server) => plugin switch
+    {
+        // Rust still has the old Source RCON, for those who turn the WebSocket one off themselves.
+        RustPlugin when !Regex.IsMatch(server.CustomArgs ?? "", @"\+rcon\.web\s+""?(0|false)\b", RegexOptions.IgnoreCase)
+            => RconProtocol.RustWeb,
+        _ => plugin?.EngineFamily switch
+        {
+            "fivem"    => RconProtocol.LegacyUdp,
+            "battleye" => RconProtocol.BattlEyeUdp,
+            _          => RconProtocol.SourceTcp,
+        },
+    };
+
     public bool IsConnected => _protocol switch
     {
+        RconProtocol.RustWeb      => _web?.State == WebSocketState.Open && _authenticated,
         RconProtocol.LegacyUdp    => _udp != null && _authenticated,
         RconProtocol.BattlEyeUdp  => _udp != null && _authenticated,
         _                          => _client?.Connected == true && _authenticated,
@@ -64,6 +88,8 @@ public class RconService : IDisposable
             return await ConnectLegacyUdpAsync(host, port, password);
         if (_protocol == RconProtocol.BattlEyeUdp)
             return await ConnectBattlEyeAsync(host, port, password);
+        if (_protocol == RconProtocol.RustWeb)
+            return await ConnectRustWebAsync(host, port, password);
 
         try
         {
@@ -97,6 +123,8 @@ public class RconService : IDisposable
             return await SendLegacyUdpCommandAsync(command);
         if (_protocol == RconProtocol.BattlEyeUdp)
             return await SendBattlEyeCommandAsync(command);
+        if (_protocol == RconProtocol.RustWeb)
+            return await SendRustWebCommandAsync(command);
 
         if (!IsConnected) return "[RCON] Not connected";
         try
@@ -121,6 +149,147 @@ public class RconService : IDisposable
                 ? "[RCON] Timed out waiting for a response — connection appears dead."
                 : $"[RCON] {ex.GetType().Name}: {ex.Message}";
         }
+    }
+
+    // ── Rust WebSocket rcon ──────────────────────────────────────────────────
+    // ws://host:port/password, then {"Identifier":n,"Message":command,"Name":"WGS"}. A reply carries the command's
+    // identifier; everything else the server sends (its console, chat) arrives on the same socket and is skipped.
+    // A wrong password gets the socket closed. Some commands answer nothing at all.
+
+    private ClientWebSocket? _web;
+    private readonly SemaphoreSlim _webSend = new(1, 1);
+    private int _webWaitingFor;
+    private Channel<string>? _webReplies;
+    private static readonly TimeSpan WebReplyWait = TimeSpan.FromSeconds(5);
+
+    private async Task<bool> ConnectRustWebAsync(string host, int port, string password)
+    {
+        _authenticated = false;
+        try
+        {
+            CloseWeb();
+            if (string.IsNullOrEmpty(password)) return false; // Rust runs without RCON then
+            var uri = new Uri($"ws://{host}:{port}/{password}");
+            // The server compares the address as received; characters that would be rewritten can never match, and
+            // trying anyway counts as a wrong password (Rust bans the address after a few).
+            if (uri.PathAndQuery != "/" + password) return false;
+
+            var web = new ClientWebSocket();
+            _web = web;
+            using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8)))
+                await web.ConnectAsync(uri, timeout.Token);
+            _authenticated = true;
+            _ = ReceiveRustWebAsync(web);
+
+            // A wrong password is only visible as the server closing the socket, so ask something and see.
+            await RustWebRequestAsync("server.hostname", TimeSpan.FromSeconds(3));
+            return IsConnected;
+        }
+        catch
+        {
+            _authenticated = false;
+            return false;
+        }
+    }
+
+    private async Task ReceiveRustWebAsync(ClientWebSocket web)
+    {
+        var buffer = new byte[8192];
+        using var message = new MemoryStream();
+        try
+        {
+            while (web.State == WebSocketState.Open)
+            {
+                var part = await web.ReceiveAsync(buffer, CancellationToken.None).ConfigureAwait(false);
+                if (part.MessageType == WebSocketMessageType.Close) break;
+                message.Write(buffer, 0, part.Count);
+                if (message.Length > 4 << 20) break;
+                if (!part.EndOfMessage) continue;
+
+                try
+                {
+                    using var json = JsonDocument.Parse(message.ToArray());
+                    if (json.RootElement.TryGetProperty("Identifier", out var id) && id.TryGetInt32(out var number)
+                        && number == _webWaitingFor && json.RootElement.TryGetProperty("Message", out var text))
+                        _webReplies?.Writer.TryWrite(text.GetString() ?? "");
+                }
+                catch (JsonException) { /* not a reply to a command */ }
+                message.SetLength(0);
+            }
+        }
+        catch { /* closed or broken */ }
+        if (ReferenceEquals(web, _web))
+        {
+            _authenticated = false;
+            _webReplies?.Writer.TryComplete();
+        }
+    }
+
+    private async Task<string> SendRustWebCommandAsync(string command)
+    {
+        if (!IsConnected) return "[RCON] Not connected";
+        try { return await RustWebRequestAsync(command, WebReplyWait); }
+        catch (Exception ex)
+        {
+            _authenticated = false;
+            return $"[RCON] {ex.GetType().Name}: {ex.Message}";
+        }
+    }
+
+    /// <summary>Sends a command and returns what the server answers within the wait; empty if it answers nothing.</summary>
+    private async Task<string> RustWebRequestAsync(string command, TimeSpan wait)
+    {
+        await _webSend.WaitAsync();
+        try
+        {
+            var web = _web ?? throw new InvalidOperationException("Not connected");
+            var replies = Channel.CreateUnbounded<string>();
+            var id = ++_requestId + 1000; // 0 and -1 are what the server uses for its own messages
+            _webReplies = replies;
+            _webWaitingFor = id;
+
+            var payload = JsonSerializer.SerializeToUtf8Bytes(new { Identifier = id, Message = command, Name = "WGS" });
+            using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8)))
+                await web.SendAsync(payload, WebSocketMessageType.Text, true, timeout.Token);
+
+            var answer = new List<string>();
+            try
+            {
+                using var first = new CancellationTokenSource(wait);
+                answer.Add(await replies.Reader.ReadAsync(first.Token));
+                while (true) // a command can print more than one message
+                {
+                    using var more = new CancellationTokenSource(TimeSpan.FromMilliseconds(250));
+                    answer.Add(await replies.Reader.ReadAsync(more.Token));
+                }
+            }
+            catch (OperationCanceledException) { }
+            catch (ChannelClosedException) { }
+            return string.Join("\n", answer);
+        }
+        finally
+        {
+            _webReplies = null;
+            _webSend.Release();
+        }
+    }
+
+    private void CloseWeb()
+    {
+        var web = _web;
+        _web = null;
+        if (web == null) return;
+        try
+        {
+            // Said properly: the server logs an error for a connection that just drops.
+            if (web.State == WebSocketState.Open)
+            {
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+                web.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "", timeout.Token).Wait(1000);
+            }
+        }
+        catch { }
+        web.Dispose();
     }
 
     // ── FXServer legacy UDP rcon ─────────────────────────────────────────────
@@ -493,6 +662,7 @@ public class RconService : IDisposable
                 inf.Tcs.TrySetCanceled();
             _beInflight.Clear();
         }
+        CloseWeb();
         _stream?.Dispose();
         _client?.Dispose();
         _udp?.Dispose();

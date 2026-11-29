@@ -31,6 +31,7 @@ public class TModLoaderPlugin : GamePluginBase
     }
 
     public override string? GetStopCommand(GameServer server) => "exit";
+    public override int StopCommandTimeoutSeconds => 90; // saves the world first
 
     public override Dictionary<string, string> GetDefaultSettings() => new()
     {

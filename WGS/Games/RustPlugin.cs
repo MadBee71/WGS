@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text.RegularExpressions;
 using WGS.Models;
 
 namespace WGS.Games;
@@ -26,6 +28,27 @@ public class RustPlugin : GamePluginBase, IWorkshopPlugin, IWipePlugin, IA2SQuer
     public override int    DefaultQueryPort => 28016;
     public override int    DefaultMaxPlayers => 100;
     public override bool   HasRcon        => true;
+    // A password or port given in the custom arguments is the one the server uses. Without +rcon.port, Rust's RCON
+    // listens on the game port number (TCP).
+    public override int    GetRconPort(GameServer server) =>
+        int.TryParse(CustomArgument(server, "rcon.port"), out var port) && port > 0 ? port
+        : server.RconPort > 0 ? server.RconPort : server.ServerPort;
+
+    public override string GetRconPassword(GameServer server) => CustomArgument(server, "rcon.password") ?? server.RconPassword;
+
+    private static string? CustomArgument(GameServer server, string name)
+    {
+        var match = Regex.Match(server.CustomArgs ?? "", $@"(?<!\S)[+-]{Regex.Escape(name)}\s+(""(?<v>[^""]*)""|(?<v>\S+))", RegexOptions.IgnoreCase);
+        return match.Success && match.Groups["v"].Value.Length > 0 ? match.Groups["v"].Value : null;
+    }
+
+    // Rust runs without RCON when there is no password, and then WGS cannot save and shut it down: make one.
+    public override Task PreStartAsync(GameServer server)
+    {
+        if (string.IsNullOrWhiteSpace(server.RconPassword) && CustomArgument(server, "rcon.password") == null)
+            server.RconPassword = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
+        return Task.CompletedTask;
+    }
     public override bool   SupportsOxide  => true;
 
     protected override bool FilterUnityShaderNoise => true;
@@ -69,10 +92,11 @@ public class RustPlugin : GamePluginBase, IWorkshopPlugin, IWipePlugin, IA2SQuer
                    $"+server.seed {seed} +server.identity \"{identity}\" " +
                    $"+server.description \"{desc}\" +rcon.web 1";
 
-        if (s.RconPort > 0)
+        // What the custom arguments set (added after these) is left to them.
+        if (s.RconPort > 0 && CustomArgument(s, "rcon.port") == null)
             args += $" +rcon.port {s.RconPort}";
-        if (!string.IsNullOrWhiteSpace(s.RconPassword))
-            args += $" +rcon.enabled 1 +rcon.password \"{s.RconPassword}\"";
+        if (!string.IsNullOrWhiteSpace(s.RconPassword) && CustomArgument(s, "rcon.password") == null)
+            args += $" +rcon.password \"{s.RconPassword}\"";
 
         return args;
     }

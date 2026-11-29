@@ -208,6 +208,7 @@ public partial class MainViewModel : BaseViewModel
         Dashboard        = new DashboardViewModel(metrics, network, Servers);
 
         manager.PortsReassigned += srv => Save();
+        manager.RconPasswordGenerated += srv => Save();
 
         manager.StatusChanged += (id, status) =>
         {
@@ -926,6 +927,7 @@ public partial class MainViewModel : BaseViewModel
             AutoUpdate           = src.AutoUpdate,
             UpdateOnlyWhenEmpty  = src.UpdateOnlyWhenEmpty,
             AnnouncePendingUpdate = src.AnnouncePendingUpdate,
+            AutoUpdateMods       = src.AutoUpdateMods,
             DailyRestartEnabled  = src.DailyRestartEnabled,
             DailyRestartTime     = src.DailyRestartTime,
             DiscordAlertsEnabled = src.DiscordAlertsEnabled,
@@ -1301,17 +1303,32 @@ public partial class MainViewModel : BaseViewModel
         win.ShowDialog();
     }
 
+    /// <summary>Service mode: the last RCON password this window had for each server.</summary>
+    private readonly Dictionary<string, string> _rconPasswords = [];
+
     [RelayCommand]
     public void Save()
     {
         // In service mode the service records each running server's PID in servers.json (so a restarted service can
-        // reattach). This window's copies are older: writing them back as they are would reset the PIDs to 0.
+        // reattach) and any RCON password it created at start. This window's copies are older: writing them back as
+        // they are would reset the PIDs to 0 and erase the password.
         if (_config.UsesServiceBackend)
         {
             try
             {
-                var pids = _config.LoadServers().ToDictionary(s => s.Id, s => s.RunningPid);
-                foreach (var v in Servers) v.Server.RunningPid = pids.GetValueOrDefault(v.Server.Id);
+                var saved = _config.LoadServers().ToDictionary(s => s.Id);
+                foreach (var v in Servers)
+                {
+                    saved.TryGetValue(v.Server.Id, out var disk);
+                    v.Server.RunningPid = disk?.RunningPid ?? 0;
+
+                    // Take over a password that is new on disk; one the user cleared here stays cleared.
+                    if (!string.IsNullOrEmpty(v.Server.RconPassword))
+                        _rconPasswords[v.Server.Id] = v.Server.RconPassword;
+                    else if (!string.IsNullOrEmpty(disk?.RconPassword)
+                             && disk.RconPassword != _rconPasswords.GetValueOrDefault(v.Server.Id))
+                        v.Server.RconPassword = _rconPasswords[v.Server.Id] = disk.RconPassword;
+                }
             }
             catch { }
         }

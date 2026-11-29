@@ -52,6 +52,13 @@ public partial class ServerViewModel : BaseViewModel, IDisposable
     public string AnnouncePendingUpdateLabel => CanMessagePlayers
         ? "Tell players an update is waiting"
         : "Tell players an update is waiting (this game cannot receive messages from WGS)";
+    /// <summary>True for games whose mods WGS can keep up to date.</summary>
+    public bool SupportsModAutoUpdate => ModAutoUpdate.IsSupported(Plugin);
+    public string ModAutoUpdateToolTip =>
+        "Used with 'Auto-update periodically': when a mod has a newer version, the server is restarted to update it. "
+        + (Plugin is IThunderstorePlugin
+            ? "Mods are also updated when the server is started from WGS. Players need the same mod versions as the server, so leave this off if you pin versions with a profile code or a modpack."
+            : "The server downloads the new version itself while it starts.");
     private const int MaxConsoleLines = 2000;
     public ObservableCollection<ConsoleMessage> Log { get; } = [];
     public ObservableCollection<BackupEntry> Backups { get; } = [];
@@ -976,12 +983,7 @@ public partial class ServerViewModel : BaseViewModel, IDisposable
     {
         // Swap in a fresh RconService under lock so SendConsoleCommandAsync never sees a half-constructed state
         var engineFamily = Plugin?.EngineFamily ?? "";
-        var protocol = engineFamily switch
-        {
-            "fivem"     => RconProtocol.LegacyUdp,
-            "battleye"  => RconProtocol.BattlEyeUdp,
-            _           => RconProtocol.SourceTcp,
-        };
+        var protocol = RconService.ProtocolFor(Plugin, Server);
 
         RconService newRcon;
         await _rconLock.WaitAsync();
@@ -1089,8 +1091,12 @@ public partial class ServerViewModel : BaseViewModel, IDisposable
         AppendLog($"[Restore] {Loc.RestoreStarting} {entry.CreatedAt:dd.MM.yyyy HH:mm}...", ConsoleMessageType.System);
         // IServerBackend's backup methods take a bare filename (resolved server-side within the
         // server's own backup folder) rather than a full path — see LocalServerBackend.ResolveBackupPath.
-        await _backend.RestoreBackupAsync(Server, Path.GetFileName(entry.FilePath));
-        AppendLog("[Restore] " + Loc.RestoreDone, ConsoleMessageType.System);
+        try
+        {
+            await _backend.RestoreBackupAsync(Server, Path.GetFileName(entry.FilePath));
+            AppendLog("[Restore] " + Loc.RestoreDone, ConsoleMessageType.System);
+        }
+        catch (Exception ex) { AppendLog("[ERR] " + ex.Message, ConsoleMessageType.Error); }
     }
 
     [RelayCommand]
@@ -1270,29 +1276,47 @@ public partial class ServerViewModel : BaseViewModel, IDisposable
         var installed = plugin.GetSteamInstalledBuildId(Server);
         var latest    = await _steamCmd.GetLatestBuildIdAsync(plugin.SteamAppId, branch,
                             plugin.RequiresSteamLogin ? _config.SteamLogin : null);
-        if (latest == null)
+        var mods = new List<ModAutoUpdate.Pending>();
+        var modCheckFailed = false;
+        if (Server.AutoUpdateMods && ModAutoUpdate.IsSupported(plugin))
+        {
+            try { mods = await ModAutoUpdate.CheckAsync(Server); }
+            catch (Exception ex)
+            {
+                modCheckFailed = true;
+                LogUpdateNotice($"[AutoUpdate] ⚠ Could not check mod updates: {ex.Message}", ConsoleMessageType.Warning);
+            }
+        }
+        if (latest == null && mods.Count == 0)
         {
             LogUpdateNotice("[AutoUpdate] ⚠ Could not read the latest build from Steam — skipping this check, the server keeps running.", ConsoleMessageType.Warning);
             return;
         }
-        if (installed != null && installed == latest)
+        var gameUpdate = latest != null && !(installed != null && installed == latest);
+        if (!gameUpdate && mods.Count == 0)
         {
+            if (modCheckFailed) return;   // do not forget an update that may be waiting
             StopPendingUpdateTimer();
             LogUpdateNotice($"[AutoUpdate] Up to date (build {installed}).");
             return;
         }
         if (!IsRunning) return;
+        var what = string.Join("; ", new[]
+        {
+            gameUpdate ? $"build {installed ?? "unknown"} → {latest}" : null,
+            mods.Count > 0 ? $"mods: {ModAutoUpdate.Describe(mods)}" : null,
+        }.Where(x => x != null));
 
         if (Server.UpdateOnlyWhenEmpty && !ServerIsEmptyForUpdate())
         {
-            LogUpdateNotice($"[AutoUpdate] Update available (build {latest}) — waiting until the server is empty.");
+            LogUpdateNotice($"[AutoUpdate] Update available ({what}) — waiting until the server is empty.");
             await WaitForEmptyServerAsync();
             return;
         }
         StopPendingUpdateTimer();
         _lastPlayerNotice = default;
         _lastUpdateNotice = null;
-        AppendLog($"[AutoUpdate] Update available (build {installed ?? "unknown"} → {latest}).", ConsoleMessageType.System);
+        AppendLog($"[AutoUpdate] Update available ({what}).", ConsoleMessageType.System);
 
         bool wasAutoRestart = Server.AutoRestart;
         try
@@ -1316,6 +1340,7 @@ public partial class ServerViewModel : BaseViewModel, IDisposable
             // a second, redundant update (UpdateOnStart/AutoUpdate check). BackupOnShutdown/BackupOnStart
             // are applied manually instead — same missing-backup bug class as the Daily Restart/
             // Scheduled tab fix (22.9.2026), just without the backend's update re-check.
+            ModAutoUpdate.MarkTried(Server, mods);
             await _manager.StopAsync(Server);
             if (Server.BackupOnShutdown)
             {
@@ -1324,7 +1349,13 @@ public partial class ServerViewModel : BaseViewModel, IDisposable
             }
             // StopPerfMonitoring called by OnStatusChanged
 
-            await InstallAsync(); // runs SteamCMD update
+            if (gameUpdate)
+                await InstallAsync(); // runs SteamCMD update (and its own backup when backups are enabled)
+            else if (Server.BackupEnabled && !Server.BackupOnShutdown && !Server.BackupOnStart)
+            {
+                try { await _backup.CreateBackupAsync(Server); }
+                catch (Exception ex) { AppendLog($"[WGS] Backup before the mod update failed: {ex.Message}", ConsoleMessageType.Error); }
+            }
 
             if (!Server.AutoUpdate)
             {
@@ -1332,6 +1363,12 @@ public partial class ServerViewModel : BaseViewModel, IDisposable
                 return;
             }
             Server.AutoRestart = wasAutoRestart;
+
+            if (Server.AutoUpdateMods)
+            {
+                try { await ModAutoUpdate.ApplyAsync(Server, line => AppendLog(line, ConsoleMessageType.System)); }
+                catch (Exception ex) { AppendLog($"[Mods] ⚠ Mod update failed: {ex.Message}", ConsoleMessageType.Error); }
+            }
 
             if (Server.BackupOnStart)
             {

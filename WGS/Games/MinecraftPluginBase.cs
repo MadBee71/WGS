@@ -20,6 +20,7 @@ public abstract class MinecraftPluginBase : GamePluginBase
     // (stdin is already open for this family; UseNativeConsole is false), which saves the
     // world before shutting down instead of relying on the last autosave.
     public override string? GetStopCommand(GameServer server)                => "stop";
+    public override int     StopCommandTimeoutSeconds                       => 90;
 
     // Java/JVM and Forge/Fabric emit these to stderr on every startup — they are
     // informational noise, not errors. Suppressing them keeps the console red-free so
@@ -90,6 +91,13 @@ public abstract class MinecraftPluginBase : GamePluginBase
     public override Task PreStartAsync(GameServer s)
     {
         var propsPath = Path.Combine(s.InstallPath, "server.properties");
+        // An existing server.properties is left as it is, so its password is the one the server uses.
+        if (string.IsNullOrWhiteSpace(s.RconPassword) && File.Exists(propsPath))
+            s.RconPassword = File.ReadLines(propsPath)
+                .Select(line => line.Trim())
+                .Where(line => line.StartsWith("rcon.password=", StringComparison.Ordinal))
+                .Select(line => line["rcon.password=".Length..].Trim())
+                .LastOrDefault() ?? "";
         WriteConfigIfMissing(propsPath, BuildServerProperties(s));
         // Mojang-derived server jars (vanilla/Paper/Spigot/Forge) refuse to start at all without
         // this — without TryCustomInstallAsync ever running (e.g. an already-installed server),

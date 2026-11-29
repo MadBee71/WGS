@@ -30,6 +30,7 @@ public class FactorioPlugin : GamePluginBase
     // Discord forum, 19.9.2026 — confirmed working manually via the in-app console, just never
     // wired into the Stop button).
     public override string? GetStopCommand(GameServer server) => "/quit";
+    public override int StopCommandTimeoutSeconds => 90; // saves the world first
 
     public override async Task PreStartAsync(GameServer s)
     {

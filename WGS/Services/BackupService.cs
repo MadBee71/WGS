@@ -25,7 +25,8 @@ public class BackupEntry
 }
 
 internal record FileState(string RelPath, long Length, long WriteTicks);
-internal record BackupSidecar(bool IsIncremental, string BaseFileName, List<FileState> Files);
+// Layout names what the file list is made of; backups with different layouts never share an incremental chain.
+internal record BackupSidecar(bool IsIncremental, string BaseFileName, List<FileState> Files, string? Layout = null);
 
 public class BackupService
 {
@@ -52,15 +53,33 @@ public class BackupService
     private static bool IsLocalAppDataEntry(string entry) =>
         entry.StartsWith(LocalAppDataPrefix + "\\", StringComparison.Ordinal) || entry.StartsWith(LocalAppDataPrefix + "/", StringComparison.Ordinal);
 
-    private static string ToEntryName(GameServer server, string file) =>
-        !IsUnder(file, server.InstallPath) && IsUnder(file, LocalAppData)
+    // Project Zomboid keeps worlds in its own data folder (%UserProfile%\Zomboid or -cachedir=). Those files are stored
+    // under this prefix and restored to the data folder the server uses at the time of the restore.
+    private const string PzDataPrefix = "__pzdata__";
+
+    private static bool IsPzDataEntry(string entry) =>
+        entry.StartsWith(PzDataPrefix + "\\", StringComparison.Ordinal) || entry.StartsWith(PzDataPrefix + "/", StringComparison.Ordinal);
+
+    /// <summary>The plugin when this is a Project Zomboid server backed up the default way (no own backup paths).</summary>
+    private static ProjectZomboidPlugin? PzDefaultBackup(GameServer server) =>
+        string.IsNullOrWhiteSpace(server.BackupSavePath) ? GameRegistry.Get(server.GameId) as ProjectZomboidPlugin : null;
+
+    private static string ToEntryName(GameServer server, string file)
+    {
+        if (PzDefaultBackup(server) != null)
+        {
+            var data = ProjectZomboidPlugin.GetDataDirectory(server);
+            if (IsUnder(file, data)) return Path.Combine(PzDataPrefix, Path.GetRelativePath(data, file));
+        }
+        return !IsUnder(file, server.InstallPath) && IsUnder(file, LocalAppData)
             ? Path.Combine(LocalAppDataPrefix, Path.GetRelativePath(LocalAppData, file))
             : Path.GetRelativePath(server.InstallPath, file);
+    }
 
     private static string ToFullPath(GameServer server, string entry) =>
-        IsLocalAppDataEntry(entry)
-            ? Path.Combine(LocalAppData, entry[(LocalAppDataPrefix.Length + 1)..])
-            : Path.Combine(server.InstallPath, entry);
+        IsLocalAppDataEntry(entry) ? Path.Combine(LocalAppData, entry[(LocalAppDataPrefix.Length + 1)..])
+        : IsPzDataEntry(entry)     ? Path.Combine(ProjectZomboidPlugin.GetDataDirectory(server), entry[(PzDataPrefix.Length + 1)..])
+        : Path.Combine(server.InstallPath, entry);
 
     public async Task<BackupEntry> CreateBackupAsync(GameServer server)
     {
@@ -80,7 +99,19 @@ public class BackupService
         {
             var rel = ToEntryName(server, file);
             var fi  = new FileInfo(file);
+            if (!fi.Exists) continue; // a running server can remove a file while the list is being made
             current[rel] = new FileState(rel, fi.Length, fi.LastWriteTimeUtc.Ticks);
+        }
+
+        string? layout = null;
+        if (PzDefaultBackup(server) is { } pz)
+        {
+            var profile = pz.BackupProfileName(server);
+            var data = ProjectZomboidPlugin.GetDataDirectory(server);
+            if (!current.Keys.Any(IsPzDataEntry))
+                throw new InvalidOperationException(
+                    $"Nothing to back up yet: there is no Project Zomboid world \"{profile}\" in {data}. Start the server once first.");
+            layout = $"pz|{data}|{profile}".ToLowerInvariant();
         }
 
         // Decide full vs incremental
@@ -108,6 +139,14 @@ public class BackupService
             prevFiles = new();
         }
 
+        // A chain never continues across a change in what is backed up (another set of files, world or data folder):
+        // the files that dropped out would be recorded as "deleted", and a restore would remove them.
+        if (!makeFull && LoadSidecar(previous!.FilePath)?.Layout != layout)
+        {
+            makeFull = true;
+            prevFiles = new();
+        }
+
         var toInclude = makeFull
             ? current.Keys.ToList()
             : current.Where(kv => !prevFiles.TryGetValue(kv.Key, out var old)
@@ -123,7 +162,9 @@ public class BackupService
                 foreach (var rel in toInclude)
                 {
                     var full = ToFullPath(server, rel);
-                    if (File.Exists(full)) zip.CreateEntryFromFile(full, rel, CompressionLevel.Optimal);
+                    if (!File.Exists(full)) continue;
+                    if (!IsPzDataEntry(rel)) zip.CreateEntryFromFile(full, rel, CompressionLevel.Optimal);
+                    else if (!TryAddOpenFile(zip, full, rel)) current.Remove(rel);
                 }
                 if (deleted.Count > 0)
                 {
@@ -140,7 +181,7 @@ public class BackupService
             throw;
         }
 
-        SaveSidecar(zipPath, new BackupSidecar(!makeFull, makeFull ? "" : previous!.FilePath, current.Values.ToList()));
+        SaveSidecar(zipPath, new BackupSidecar(!makeFull, makeFull ? "" : previous!.FilePath, current.Values.ToList(), layout));
 
         var info = new FileInfo(zipPath);
 
@@ -156,6 +197,68 @@ public class BackupService
 
         ApplyRetentionPolicy(server, server.BackupRetention);
         return entry;
+    }
+
+    /// <summary>Adds a file the running server may have open for writing. False if it disappeared meanwhile.</summary>
+    private static bool TryAddOpenFile(ZipArchive zip, string path, string entryName)
+    {
+        FileStream source;
+        try { source = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete); }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { return false; }
+        using (source)
+        {
+            var entry = zip.CreateEntry(entryName, CompressionLevel.Optimal);
+            entry.LastWriteTime = File.GetLastWriteTime(path) is { Year: >= 1980 and <= 2107 } time ? time : DateTime.Now;
+            using var target = entry.Open();
+            source.CopyTo(target);
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// Moves what a restore is about to replace to WGS-replaced-saves in the data folder. The whole world folder goes:
+    /// map pieces newer than the backup must not stay mixed into the restored world. Nothing is deleted, and if
+    /// something cannot be moved, what already was is moved back. Returns the folder, or null if there was nothing.
+    /// </summary>
+    private static string? SetAsideProjectZomboidData(string data, IEnumerable<string> entries)
+    {
+        var targets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in entries)
+        {
+            var parts = entry.Split('\\', '/'); // prefix, then the path inside the data folder
+            if (parts.Length > 4 && parts[1] == "Saves" && parts[2] == "Multiplayer")
+            {
+                targets.Add(Path.Combine(parts[1], parts[2], parts[3]));
+                continue;
+            }
+            var relative = Path.Combine(parts[1..]);
+            targets.Add(relative);
+            // A journal left from the current database must not be applied to the restored one.
+            if (relative.EndsWith(".db", StringComparison.OrdinalIgnoreCase))
+                foreach (var suffix in new[] { "-journal", "-wal", "-shm" }) targets.Add(relative + suffix);
+        }
+
+        var aside = Path.Combine(data, "WGS-replaced-saves", DateTime.Now.ToString("yyyyMMdd_HHmmss_fff"));
+        var moved = new List<(string From, string To)>();
+        try
+        {
+            foreach (var relative in targets)
+            {
+                var from = Path.Combine(data, relative);
+                if (!Directory.Exists(from) && !File.Exists(from)) continue;
+                var to = Path.Combine(aside, relative);
+                Directory.CreateDirectory(Path.GetDirectoryName(to)!);
+                Directory.Move(from, to); // moves files too
+                moved.Add((from, to));
+            }
+        }
+        catch (Exception ex)
+        {
+            foreach (var (from, to) in Enumerable.Reverse(moved))
+                try { Directory.Move(to, from); } catch { }
+            throw new IOException($"Nothing was restored: the current world could not be set aside. Is the server still running? {ex.Message}", ex);
+        }
+        return moved.Count > 0 ? aside : null;
     }
 
     public void ApplyRetentionPolicy(GameServer server, int maxKeep)
@@ -220,48 +323,72 @@ public class BackupService
 
         await Task.Run(() =>
         {
-            var restored = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            // Satisfactory: nothing of the current saves is lost by a restore, replaced files are kept aside
-            var aside = server.GameId == "satisfactory" ? SatisfactoryPlugin.NewReplacedSavesFolder() : null;
-            void KeepCurrent(string path)
+            // Opening every part of the chain first also means a damaged one stops the restore before anything changes.
+            var pzEntries = new List<string>();
+            foreach (var part in chain)
             {
-                if (aside != null && !restored.Contains(Path.GetFullPath(path)))
-                    SatisfactoryPlugin.KeepReplacedSave(path, aside);
+                using var zip = ZipFile.OpenRead(part.FilePath);
+                pzEntries.AddRange(zip.Entries.Select(e => e.FullName).Where(IsPzDataEntry));
             }
-            foreach (var entry in chain)
+            string? pzAside = null;
+            if (pzEntries.Count > 0)
             {
-                using var zip = ZipFile.OpenRead(entry.FilePath);
-                var deletedList = new List<string>();
-                foreach (var zipEntry in zip.Entries)
+                if (server.Status is ServerStatus.Running or ServerStatus.Starting or ServerStatus.Stopping)
+                    throw new InvalidOperationException(LocalizationService.Instance.RestoreStopFirst);
+                if (chain[0].IsIncremental)
+                    throw new InvalidOperationException("Nothing was restored: an earlier backup this one builds on is missing, so the world would be incomplete.");
+                pzAside = SetAsideProjectZomboidData(ProjectZomboidPlugin.GetDataDirectory(server), pzEntries);
+            }
+
+            try
+            {
+                var restored = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                // Satisfactory: nothing of the current saves is lost by a restore, replaced files are kept aside
+                var aside = server.GameId == "satisfactory" ? SatisfactoryPlugin.NewReplacedSavesFolder() : null;
+                void KeepCurrent(string path)
                 {
-                    if (zipEntry.FullName == DeletedMarkerEntry)
+                    if (aside != null && !restored.Contains(Path.GetFullPath(path)))
+                        SatisfactoryPlugin.KeepReplacedSave(path, aside);
+                }
+                foreach (var entry in chain)
+                {
+                    using var zip = ZipFile.OpenRead(entry.FilePath);
+                    var deletedList = new List<string>();
+                    foreach (var zipEntry in zip.Entries)
                     {
-                        using var s = zipEntry.Open();
-                        using var r = new StreamReader(s);
-                        string? line;
-                        while ((line = r.ReadLine()) != null)
-                            if (!string.IsNullOrWhiteSpace(line)) deletedList.Add(line.Trim());
-                        continue;
+                        if (zipEntry.FullName == DeletedMarkerEntry)
+                        {
+                            using var s = zipEntry.Open();
+                            using var r = new StreamReader(s);
+                            string? line;
+                            while ((line = r.ReadLine()) != null)
+                                if (!string.IsNullOrWhiteSpace(line)) deletedList.Add(line.Trim());
+                            continue;
+                        }
+
+                        var dest = ToFullPath(server, zipEntry.FullName);
+                        var destDir = Path.GetDirectoryName(dest);
+                        if (!string.IsNullOrEmpty(destDir)) Directory.CreateDirectory(destDir);
+                        KeepCurrent(dest);
+                        zipEntry.ExtractToFile(dest, overwrite: true);
+                        restored.Add(Path.GetFullPath(dest));
                     }
 
-                    var dest = ToFullPath(server, zipEntry.FullName);
-                    var destDir = Path.GetDirectoryName(dest);
-                    if (!string.IsNullOrEmpty(destDir)) Directory.CreateDirectory(destDir);
-                    KeepCurrent(dest);
-                    zipEntry.ExtractToFile(dest, overwrite: true);
-                    restored.Add(Path.GetFullPath(dest));
+                    foreach (var rel in deletedList)
+                    {
+                        try { var p = ToFullPath(server, rel); KeepCurrent(p); restored.Remove(Path.GetFullPath(p)); if (File.Exists(p)) File.Delete(p); }
+                        catch { }
+                    }
                 }
 
-                foreach (var rel in deletedList)
-                {
-                    try { var p = ToFullPath(server, rel); KeepCurrent(p); restored.Remove(Path.GetFullPath(p)); if (File.Exists(p)) File.Delete(p); }
-                    catch { }
-                }
+                // Satisfactory loads the newest save of a world, so saves made after the backup must be moved out of the way.
+                if (aside != null)
+                    SatisfactoryPlugin.SetAsideOtherSaves(restored, aside);
             }
-
-            // Satisfactory loads the newest save of a world, so saves made after the backup must be moved out of the way.
-            if (aside != null)
-                SatisfactoryPlugin.SetAsideOtherSaves(restored, aside);
+            catch (Exception ex) when (pzAside != null)
+            {
+                throw new IOException($"Restore failed: {ex.Message} The world as it was before the restore is in {pzAside}", ex);
+            }
         });
     }
 
@@ -399,7 +526,11 @@ public class BackupService
                                    Path.Combine(SatisfactoryPlugin.SaveGamesPath, "blueprints"),
                                    Path.Combine(SatisfactoryPlugin.SaveGamesPath, $"ServerSettings.{server.ServerPort}.sav"),
                                    Path.Combine(server.InstallPath, "FactoryGame", "Saved", "Config", "WindowsServer")],
-            "zomboid"          => [Path.Combine(server.InstallPath, "Saves")],
+            // The world is in the server's data folder, not in the install folder (which Steam can download again, as
+            // it can the Workshop mods).
+            "projectzomboid"   => GameRegistry.Get(server.GameId) is ProjectZomboidPlugin pz
+                                      ? [.. pz.GetBackupPaths(server)]
+                                      : [server.InstallPath],
             "terraria"         => [Path.Combine(server.InstallPath, "Worlds")],
             _                  => [server.InstallPath],
         };

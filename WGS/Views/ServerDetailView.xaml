@@ -739,6 +739,10 @@
                                 <CheckBox IsChecked="{Binding Server.AnnouncePendingUpdate}" Style="{StaticResource DarkCheckBox}"
                                           Content="{Binding AnnouncePendingUpdateLabel, Mode=OneWay}" IsEnabled="{Binding CanMessagePlayers, Mode=OneWay}" Margin="40,8,0,0"
                                           ToolTip="Used with 'Only update when the server is empty': sends an in-game message when the update is found and every 15 minutes while waiting. Works for games WGS can send messages to (some need RCON set up)."/>
+                                <CheckBox IsChecked="{Binding Server.AutoUpdateMods}" Style="{StaticResource DarkCheckBox}"
+                                          Content="Also keep mods up to date" Margin="20,8,0,0"
+                                          Visibility="{Binding SupportsModAutoUpdate, Mode=OneWay, Converter={StaticResource BoolToVis}}"
+                                          ToolTip="{Binding ModAutoUpdateToolTip, Mode=OneWay}"/>
                             </StackPanel>
                         </Border>
 

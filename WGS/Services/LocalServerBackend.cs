@@ -101,6 +101,12 @@ public class LocalServerBackend : IServerBackend
         if ((server.UpdateOnStart || server.AutoUpdate) && plugin?.SteamAppId > 0)
             await InstallAsync(server, log);
 
+        if (server.AutoUpdate && server.AutoUpdateMods && plugin is IThunderstorePlugin)
+        {
+            try { await ModAutoUpdate.ApplyAsync(server, line => log?.Report(line)); }
+            catch (Exception ex) { log?.Report($"[Mods] ⚠ Mod update failed: {ex.Message}"); }
+        }
+
         if (server.BackupOnStart)
         {
             try

@@ -27,6 +27,7 @@ public abstract class GamePluginBase : IGamePlugin
     public virtual bool   UseCtrlCStop            => false;
     /// <summary>How long Stop waits for the game to exit after Ctrl+C before it is killed.</summary>
     public virtual int    CtrlCStopTimeoutSeconds => 90;
+    public virtual int    StopCommandTimeoutSeconds => 5;
     public virtual bool   UseGamePortForConnect   => false;
     public virtual bool   SupportsOxide      => false;
     public virtual string MinecraftFlavor    => string.Empty;

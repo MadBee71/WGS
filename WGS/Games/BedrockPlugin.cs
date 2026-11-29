@@ -16,6 +16,9 @@ public class BedrockPlugin : GamePluginBase
     public override int    DefaultPort     => 19132;
     public override int    DefaultQueryPort => 19132;
     public override int    DefaultMaxPlayers => 10;
+    // "stop" saves the world and exits; without it Stop killed the server outright.
+    public override string? GetStopCommand(GameServer server) => "stop";
+    public override int     StopCommandTimeoutSeconds        => 90;
 
     private static readonly HttpClient _http = new();
 

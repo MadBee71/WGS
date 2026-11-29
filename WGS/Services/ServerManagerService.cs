@@ -24,8 +24,14 @@ public class ServerInstance
     public CancellationTokenSource DailyRestartCts { get; } = new();
     public nint JobHandle { get; set; } = nint.Zero;
 
-    /// <summary>Set while Stop waits for the game to exit by itself (Ctrl+C stop), so that exit isn't handled as a crash.</summary>
+    /// <summary>True when WGS reads this run's output, i.e. the server was not reattached or given its own window.</summary>
+    public bool CapturesOutput;
+
+    /// <summary>Set while Stop is in progress, so the game exiting by itself isn't handled as a crash.</summary>
     public volatile bool StopRequested;
+
+    /// <summary>1 while a Stop is in progress; a second one waits for it instead of repeating it.</summary>
+    public int StopStarted;
 
     /// <summary>Times of recent crashes (last 10 minutes). Used for crash-loop detection.</summary>
     public List<DateTime> CrashTimes { get; } = [];
@@ -99,6 +105,8 @@ public class ServerManagerService
     public event Action<string>? CrashLimitReached;
     /// <summary>Fired when a server's ports were automatically reassigned because they were in use.</summary>
     public event Action<GameServer>? PortsReassigned;
+    /// <summary>Fired when starting a server created its RCON password (Rust, Minecraft), so that it gets saved.</summary>
+    public event Action<GameServer>? RconPasswordGenerated;
 
     /// <summary>Wired by MainViewModel to the same ServerViewModel.RestartCommand the manual Restart
     /// button and the Scheduled tab use — runs a full restart (backup-on-shutdown, update-on-start,
@@ -188,6 +196,7 @@ public class ServerManagerService
             var msg = new ConsoleMessage { Text = $"[WGS] 🔌 Reattached to running process (PID {p.Id}) after WGS restart.", Type = ConsoleMessageType.Info };
             inst.AddToLog(msg);
             LogReceived?.Invoke(server.Id, msg);
+            _ = WarnIfRconUnreachableAsync(server, GameRegistry.Get(server.GameId), inst);
             return true;
         }
         catch
@@ -213,7 +222,10 @@ public class ServerManagerService
         SetStatus(server, ServerStatus.Starting);
 
         try { Directory.CreateDirectory(server.InstallPath); } catch { }
+        var hadRconPassword = !string.IsNullOrWhiteSpace(server.RconPassword);
         await plugin.PreStartAsync(server);
+        if (!hadRconPassword && !string.IsNullOrWhiteSpace(server.RconPassword))
+            RconPasswordGenerated?.Invoke(server);
 
         // Pre-flight: kill any zombie instance of THIS server's own executable.
         // Must match on the resolved install-path exe, not just process name â€” two
@@ -473,7 +485,7 @@ public class ServerManagerService
                 // server object is shared, so reacting here would overwrite or unregister the new run.
                 if (!_running.TryGetValue(server.Id, out var current) || !ReferenceEquals(current, inst)) return;
 
-                // A Ctrl+C stop in progress: StopAsync finishes the cleanup and sets Stopped, this is not a crash.
+                // A clean stop (Ctrl+C or a local console) in progress: StopAsync finishes the cleanup and sets Stopped, this is not a crash.
                 if (inst.StopRequested) return;
 
                 SetStatus(server, ServerStatus.Stopped);
@@ -573,6 +585,7 @@ public class ServerManagerService
             {
                 proc.BeginOutputReadLine();
                 proc.BeginErrorReadLine();
+                inst0.CapturesOutput = true;
             }
 
             // Output is captured in WGS â€” hide any window the process creates.
@@ -640,6 +653,7 @@ public class ServerManagerService
             FirewallService.AddRules(server);
 
         SetStatus(server, ServerStatus.Running);
+        _ = WarnIfRconUnreachableAsync(server, plugin, inst);
     }
 
     /// <summary>Follows the newest log file the run creates, line by line, until the process has exited.</summary>
@@ -696,6 +710,29 @@ public class ServerManagerService
             await KillOrphanedPidAsync(server);
             return;
         }
+
+        // A second Stop while one is running (a restart, a scheduled task) waits for it: asking a server that is already
+        // saving and shutting down once more would fail, and that failure would kill it in the middle of the save.
+        if (Interlocked.Exchange(ref inst.StopStarted, 1) == 1)
+        {
+            while (Volatile.Read(ref inst.StopStarted) == 1) await Task.Delay(500);
+            return;
+        }
+        try
+        {
+            inst.StopRequested = true;   // from here on the server exiting is not a crash
+            await StopInstanceAsync(server, inst);
+        }
+        catch
+        {
+            inst.StopRequested = false;
+            throw;
+        }
+        finally { Volatile.Write(ref inst.StopStarted, 0); }
+    }
+
+    private async Task StopInstanceAsync(GameServer server, ServerInstance inst)
+    {
         SetStatus(server, ServerStatus.Stopping);
 
         var plugin = GameRegistry.Get(server.GameId);
@@ -714,20 +751,53 @@ public class ServerManagerService
         var nativeConsole = plugin?.UseNativeConsole == true;
         if (stopCmd != null && !nativeConsole && !HasOwnHiddenConsole(plugin) && inst.Process?.HasExited == false)
         {
-            try { await inst.Process.StandardInput.WriteLineAsync(stopCmd); }
+            var timeout = plugin!.StopCommandTimeoutSeconds;
+            var asked = false;
+            try { await inst.Process.StandardInput.WriteLineAsync(stopCmd); asked = true; }
             catch { }
-            await Task.Delay(5000);
+            // A server WGS reattached to (after its own restart) has no input to write to — use RCON if there is one.
+            if (!asked && plugin.HasRcon && plugin.GetRconPassword(server).Length > 0)
+                asked = await TrySendRconCommandAsync(server, plugin, [stopCmd]);
+
+            if (asked)
+            {
+                if (timeout > 5) Report(inst, "[WGS] Asked the server to save and exit, waiting for it...", ConsoleMessageType.Info);
+                var deadline = DateTime.UtcNow.AddSeconds(timeout);
+                while (inst.Process?.HasExited == false && DateTime.UtcNow < deadline)
+                    await Task.Delay(200);
+                if (timeout > 5)
+                {
+                    if (inst.Process?.HasExited == false)
+                        Report(inst, $"[WGS] The server did not exit in {timeout} s — killing it.", ConsoleMessageType.Warning);
+                    else
+                        Report(inst, "[WGS] Server exited.", ConsoleMessageType.Info);
+                }
+            }
+            else if (inst.Process?.HasExited == false)
+                Report(inst, "[WGS] ⚠ The stop command could not be sent (the server was started before WGS was last restarted), "
+                    + "so it is killed without a clean shutdown — anything not yet saved is lost.", ConsoleMessageType.Warning);
         }
 
         // For games with no stdin stop command but a known RCON one (e.g. Project Zomboid's
-        // "quit") — send it and give the process a few seconds to exit gracefully on its own
-        // before falling through to the kill below.
+        // "quit") — send it and wait for the process to exit on its own (saving a large world takes
+        // a while) before falling through to the kill below.
         var rconStopCmd = plugin?.GetRconStopCommand(server);
         if (stopCmd == null && rconStopCmd != null && plugin?.HasRcon == true && inst.Process?.HasExited == false)
         {
-            await TrySendRconCommandAsync(server, plugin, rconStopCmd);
-            for (var i = 0; i < 10 && inst.Process?.HasExited == false; i++)
-                await Task.Delay(1000);
+            if (await TrySendRconCommandAsync(server, plugin, rconStopCmd))
+            {
+                Report(inst, "[WGS] Asked the server to shut down over RCON, waiting for it...", ConsoleMessageType.Info);
+                for (var i = 0; i < RconStopTimeoutSeconds && inst.Process?.HasExited == false; i++)
+                    await Task.Delay(1000);
+                if (inst.Process?.HasExited == false)
+                    Report(inst, $"[WGS] The server did not exit in {RconStopTimeoutSeconds} s — killing it.", ConsoleMessageType.Warning);
+                else
+                    Report(inst, "[WGS] Server exited.", ConsoleMessageType.Info);
+            }
+            else if (inst.Process?.HasExited == false)
+                Report(inst, "[WGS] ⚠ RCON did not accept the connection, so the server is killed without a clean shutdown — anything not yet saved is lost. "
+                    + "Check that RCON is enabled on the server and that its port and password match the ones in WGS. A server that is still starting does not answer yet.",
+                    ConsoleMessageType.Warning);
         }
 
         // Some games (currently Palworld) expose their own graceful-shutdown command through a
@@ -740,6 +810,31 @@ public class ServerManagerService
             try { await restCmd.TrySendRestCommandAsync(server, "stop"); } catch { }
             for (var i = 0; i < 10 && inst.Process?.HasExited == false; i++)
                 await Task.Delay(1000);
+        }
+
+        // Servers with a local console of their own (Soulmask): save and exit through it. Saving a large world takes
+        // a while, so this waits much longer than the command branches above before the kill below.
+        if (plugin is ILocalConsolePlugin localConsole && inst.Process?.HasExited == false)
+        {
+            void Note(string text, ConsoleMessageType type)
+            {
+                var m = new ConsoleMessage { Text = text, Type = type };
+                inst.AddToLog(m);
+                LogReceived?.Invoke(server.Id, m);
+            }
+            inst.StopRequested = true;
+            var (ok, reply) = await localConsole.SendConsoleCommandAsync(server, localConsole.ConsoleStopCommand);
+            if (ok)
+            {
+                Note("[WGS] Asked the server to save and exit, waiting for it...", ConsoleMessageType.Info);
+                for (var i = 0; i < localConsole.ConsoleStopTimeoutSeconds && inst.Process?.HasExited == false; i++)
+                    await Task.Delay(1000);
+                if (inst.Process?.HasExited == false)
+                    Note($"[WGS] The server did not exit in {localConsole.ConsoleStopTimeoutSeconds} s — killing it.", ConsoleMessageType.Warning);
+                else
+                    Note("[WGS] Server exited.", ConsoleMessageType.Info);
+            }
+            else Note($"[WGS] {reply} Killing the server without saving.", ConsoleMessageType.Warning);
         }
 
         // Games with no stop command that save and exit on Ctrl+C (Valheim, Dragonwilds): ask for a clean shutdown and
@@ -771,6 +866,50 @@ public class ServerManagerService
         SetStatus(server, ServerStatus.Stopped);
     }
 
+    private const int RconStopTimeoutSeconds = 90;
+    private static readonly TimeSpan RconOpenWait = TimeSpan.FromMinutes(15);
+
+    private void Report(ServerInstance inst, string text, ConsoleMessageType type)
+    {
+        var message = new ConsoleMessage { Text = text, Type = type };
+        inst.AddToLog(message);
+        LogReceived?.Invoke(inst.Server.Id, message);
+    }
+
+    /// <summary>For games Stop can only shut down over RCON: tells the owner after the start if RCON does not work, while
+    /// there is still time to fix it, rather than only when Stop has to kill the server.</summary>
+    private async Task WarnIfRconUnreachableAsync(GameServer server, IGamePlugin? plugin, ServerInstance inst)
+    {
+        if (plugin?.HasRcon != true || plugin.GetStopCommand(server) != null || plugin.GetRconStopCommand(server) == null) return;
+        bool Over() => !_running.TryGetValue(server.Id, out var current) || !ReferenceEquals(current, inst)
+                       || inst.StopRequested || inst.Process?.HasExited != false;
+        try
+        {
+            var port = plugin.GetRconPort(server);
+            var giveUp = DateTime.UtcNow + RconOpenWait;   // large worlds and first-start downloads take long
+            while (DateTime.UtcNow < giveUp && !ProcessNetworkTracker.GetListeningPortsForPid(server.RunningPid).Contains(port))
+            {
+                await Task.Delay(TimeSpan.FromSeconds(15));
+                if (Over()) return;
+            }
+
+            // Two attempts only: some servers ban an address that keeps failing the password.
+            for (var attempt = 1; attempt <= 2; attempt++)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(attempt == 1 ? 10 : 60));
+                if (Over()) return;
+                if (await TrySendRconCommandAsync(server, plugin, [])) return;
+            }
+            if (Over()) return;
+            Report(inst, "[WGS] ⚠ RCON is not answering, so Stop cannot shut this server down cleanly: it would be killed and anything not yet saved lost. "
+                + "Check that RCON is enabled on the server and that its port and password match the ones in WGS.", ConsoleMessageType.Warning);
+        }
+        catch { /* only a warning — never in the way of the server */ }
+    }
+
+    private static string RconAddress(GameServer server)
+        => string.IsNullOrEmpty(server.ServerIp) || server.ServerIp == "0.0.0.0" ? "127.0.0.1" : server.ServerIp;
+
     private static Task TrySendSaveCommandAsync(GameServer server, IGamePlugin plugin)
         => TrySendRconCommandAsync(server, plugin, [server.SaveCommandBeforeStop], server.SaveCommandDelaySeconds);
 
@@ -781,13 +920,8 @@ public class ServerManagerService
     /// postDelaySeconds only applies after the last command.</summary>
     private static async Task<bool> TrySendRconCommandAsync(GameServer server, IGamePlugin plugin, string[] commands, int postDelaySeconds = 0)
     {
-        var protocol = plugin.EngineFamily switch
-        {
-            "fivem"    => RconProtocol.LegacyUdp,
-            "battleye" => RconProtocol.BattlEyeUdp,
-            _          => RconProtocol.SourceTcp,
-        };
-        var ip = string.IsNullOrEmpty(server.ServerIp) || server.ServerIp == "0.0.0.0" ? "127.0.0.1" : server.ServerIp;
+        var protocol = RconService.ProtocolFor(plugin, server);
+        var ip = RconAddress(server);
         var port = plugin.EngineFamily switch
         {
             "fivem"    => server.ServerPort,
@@ -802,6 +936,8 @@ public class ServerManagerService
             if (!ok) return false;
             for (var i = 0; i < commands.Length; i++)
             {
+                // A command that took too long to answer (a big save) leaves the connection unusable — open a new one.
+                if (i > 0 && !rcon.IsConnected) await rcon.ConnectAsync(ip, port, plugin.GetRconPassword(server));
                 await rcon.SendCommandAsync(commands[i]);
                 // Brief gap between a save-type command and the stop that follows it — some
                 // engines' save is fire-and-forget and needs a moment before it's safe to exit.
@@ -892,6 +1028,16 @@ public class ServerManagerService
         if (!_running.TryGetValue(serverId, out var inst)) return;
         var plugin = GameRegistry.Get(inst.Server.GameId);
 
+        if (plugin is ILocalConsolePlugin localConsole)
+        {
+            var (ok, reply) = await localConsole.SendConsoleCommandAsync(inst.Server, command);
+            // The server prints its replies itself, so they are only added when WGS cannot see its output.
+            if (!ok) InjectLogLine(serverId, $"[WGS] {reply}", ConsoleMessageType.Warning);
+            else if (!inst.CapturesOutput)
+                InjectLogLine(serverId, reply.Length > 0 ? reply : "[WGS] Command sent, no reply from the server yet.", ConsoleMessageType.Info);
+            return;
+        }
+
         // Plugins whose process has no redirected stdin (native console) must route
         // commands through their own REST/RCON mechanism instead.
         if (plugin is IRestCommandPlugin restCmd)
@@ -907,6 +1053,22 @@ public class ServerManagerService
                 }
                 return;
             }
+        }
+
+        // Rust does not read what is written to its input; commands only reach it over RCON.
+        if (plugin is RustPlugin)
+        {
+            var password = plugin.GetRconPassword(inst.Server);
+            using var rcon = new RconService(RconService.ProtocolFor(plugin, inst.Server));
+            if (password.Length == 0 || !await rcon.ConnectAsync(RconAddress(inst.Server), plugin.GetRconPort(inst.Server), password))
+            {
+                InjectLogLine(serverId, "[WGS] The command was not sent: Rust only takes commands over RCON. Check that an RCON password is set in WGS "
+                    + "and that the server has finished starting.", ConsoleMessageType.Warning);
+                return;
+            }
+            var answer = await rcon.SendCommandAsync(command);
+            if (answer.Length > 0) InjectLogLine(serverId, answer, ConsoleMessageType.Info);
+            return;
         }
 
         if (HasOwnHiddenConsole(plugin))
@@ -1020,9 +1182,13 @@ public class ServerManagerService
         if (plugin == null || cmd == null || !_running.TryGetValue(server.Id, out var inst)) return false;
 
         var sent = false;
-        // Native-console servers have no redirected stdin and ARK does not read it, so these can only be reached
+        // Native-console servers have no redirected stdin and ARK and Rust do not read it, so these can only be reached
         // over RCON. Everything else keeps using the console/REST route.
-        if (plugin is not IRestCommandPlugin && (plugin.UseNativeConsole || plugin.EngineFamily == ArkRcon.Family))
+        if (plugin is ILocalConsolePlugin localConsole)
+        {
+            sent = (await localConsole.SendConsoleCommandAsync(server, cmd)).Ok;
+        }
+        else if (plugin is not IRestCommandPlugin && (plugin.UseNativeConsole || plugin is RustPlugin || plugin.EngineFamily == ArkRcon.Family))
         {
             if (plugin.HasRcon && !string.IsNullOrEmpty(plugin.GetRconPassword(server)))
                 sent = await TrySendRconCommandAsync(server, plugin, [cmd]);
@@ -1034,7 +1200,8 @@ public class ServerManagerService
 
         var msg = new ConsoleMessage
         {
-            Text = sent ? $"[WGS] {message}" : $"[WGS] Could not send the in-game message (check that RCON is set up): {message}",
+            Text = sent ? $"[WGS] {message}"
+                : $"[WGS] Could not send the in-game message{(plugin is ILocalConsolePlugin ? "" : " (check that RCON is set up)")}: {message}",
             Type = ConsoleMessageType.Warning
         };
         inst.AddToLog(msg);

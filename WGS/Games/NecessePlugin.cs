@@ -32,6 +32,7 @@ public class NecessePlugin : GamePluginBase, IWorkshopPlugin, IA2SQueryPlugin
     }
 
     public override string? GetStopCommand(GameServer server) => "stop";
+    public override int StopCommandTimeoutSeconds => 90; // saves the world first
 
     public override Dictionary<string, string> GetDefaultSettings() => new()
     {

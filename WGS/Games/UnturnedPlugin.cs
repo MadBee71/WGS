@@ -30,6 +30,7 @@ public class UnturnedPlugin : GamePluginBase, IWorkshopPlugin, IA2SQueryPlugin
     // Unturned has no native RCON protocol at all — HasRcon above only becomes meaningful once the
     // third-party RocketMod plugin is installed; out of scope for this fix, not changing it.
     public override string? GetStopCommand(GameServer server)                => "/Shutdown";
+    public override int StopCommandTimeoutSeconds => 90; // saves the world first
 
 
     public string A2SHost => "127.0.0.1";

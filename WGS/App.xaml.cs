@@ -148,20 +148,44 @@ public partial class App : System.Windows.Application
         _tray = Services.GetRequiredService<TrayService>();
         _tray.ShowWindowRequested += () =>
         {
+            if (_exiting) return;
             MainWindow.Show();
             MainWindow.WindowState = System.Windows.WindowState.Normal;
             MainWindow.Activate();
         };
-        _tray.ExitRequested += () => Shutdown();
+        _tray.ExitRequested += () => _ = ExitAsync();
 
         ShutdownMode = System.Windows.ShutdownMode.OnExplicitShutdown;
 
-        // Graceful shutdown: stop all running servers on exit
         Exit += OnApplicationExit;
     }
 
     /// <summary>Set to true before a self-update restart so OnApplicationExit leaves servers running for reattach.</summary>
     public static bool IsRestartingForUpdate { get; set; }
+
+    private static bool _exiting;
+
+    /// <summary>Closes WGS: stops the servers it runs first, waiting for them to save. In Service Mode the servers
+    /// belong to the service and are left running, as they are for a self-update.</summary>
+    public static async Task ExitAsync()
+    {
+        if (_exiting) return;
+        _exiting = true;
+        try
+        {
+            var manager = Services.GetRequiredService<ServerManagerService>();
+            if (!IsRestartingForUpdate && !Services.GetRequiredService<ConfigService>().UsesServiceBackend
+                && manager.RunningCount > 0)
+            {
+                Services.GetRequiredService<ScheduledTaskService>().PauseSchedule(); // nothing may start a server now
+                var window = new StoppingServersWindow(manager);
+                window.Show();
+                Current.MainWindow?.Hide();
+                await window.StopAllAsync();
+            }
+        }
+        finally { Current.Shutdown(); }
+    }
 
     private static void OnApplicationExit(object sender, System.Windows.ExitEventArgs e)
     {
@@ -176,20 +200,8 @@ public partial class App : System.Windows.Application
             // WGS instance can reattach to them via RunningPid.
             if (IsRestartingForUpdate) return;
 
-            foreach (var serverVm in mainVm.Servers)
-            {
-                if (!serverVm.IsRunning) continue;
-                try
-                {
-                    var t = Task.Run(async () => {
-                        try { await manager.StopAsync(serverVm.Server); } catch { }
-                    });
-                    t.Wait(5000);
-                }
-                catch { }
-            }
-
-            // Final safety net: kill anything still alive
+            // ExitAsync has stopped the servers by now. This only catches what is left, e.g. when Windows ends the
+            // session. Stopping cannot be done from here: it reports to the UI thread, which this handler occupies.
             manager.KillAll();
         }
         catch { }
