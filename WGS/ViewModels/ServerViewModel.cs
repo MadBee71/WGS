@@ -1309,7 +1309,9 @@ public partial class ServerViewModel : BaseViewModel, IDisposable
 
         if (Server.UpdateOnlyWhenEmpty && !ServerIsEmptyForUpdate())
         {
-            LogUpdateNotice($"[AutoUpdate] Update available ({what}) — waiting until the server is empty.");
+            LogUpdateNotice(Server.PlayerCountUnknown
+                ? $"[AutoUpdate] Update available ({what}) — waiting: WGS cannot read this server's player count right now, so it can't tell whether the server is empty."
+                : $"[AutoUpdate] Update available ({what}) — waiting until the server is empty.");
             await WaitForEmptyServerAsync();
             return;
         }
@@ -1581,10 +1583,10 @@ public partial class ServerViewModel : BaseViewModel, IDisposable
             string response;
             await _rconLock.WaitAsync();
             try   { response = await _rcon.SendCommandAsync(cmd); if (!_rcon.IsConnected) rconWentStale = true; }
-            catch { return; }
+            catch { Server.PlayerCountUnknown = true; return; }
             finally { _rconLock.Release(); }
 
-            if (string.IsNullOrWhiteSpace(response)) return;
+            if (string.IsNullOrWhiteSpace(response)) { Server.PlayerCountUnknown = true; return; }
             parsed = Services.PlayerParserService.Parse(Plugin.EngineFamily, response);
         }
         else if (Plugin is Games.IA2SQueryPlugin or Games.MinecraftPluginBase || Server.GameId == "factorio")
@@ -1599,19 +1601,19 @@ public partial class ServerViewModel : BaseViewModel, IDisposable
         else
         {
             var cmd = Plugin.GetPlayersCommand();
-            if (cmd == null) return;
+            if (cmd == null) { Server.PlayerCountUnknown = true; return; }
 
             string response;
             if (RconConnected && _rcon != null)
             {
                 await _rconLock.WaitAsync();
                 try   { response = await _rcon.SendCommandAsync(cmd); if (!_rcon.IsConnected) rconWentStale = true; }
-                catch { return; }
+                catch { Server.PlayerCountUnknown = true; return; }
                 finally { _rconLock.Release(); }
             }
-            else return;
+            else { Server.PlayerCountUnknown = true; return; }
 
-            if (string.IsNullOrWhiteSpace(response)) return;
+            if (string.IsNullOrWhiteSpace(response)) { Server.PlayerCountUnknown = true; return; }
             parsed = Services.PlayerParserService.Parse(Plugin.EngineFamily, response);
         }
 
@@ -2363,7 +2365,7 @@ public partial class ServerViewModel : BaseViewModel, IDisposable
                 StopPlayerRefresh();
                 OnlinePlayers = [];
                 Server.CurrentPlayers = 0;
-                Server.PlayerCountUnknown = false;
+                Server.PlayerCountUnknown = true;
                 if (!Server.AutoRestart)
                     StopUpdateTimer();
             });
@@ -2479,7 +2481,7 @@ public partial class ServerViewModel : BaseViewModel, IDisposable
             _perfHistory.Clear(Server.Id);
             OnlinePlayers = [];
             Server.CurrentPlayers = 0;
-            Server.PlayerCountUnknown = false;
+            Server.PlayerCountUnknown = true;
         }
     }
 

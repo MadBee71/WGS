@@ -131,6 +131,8 @@ public class Worker(ILogger<Worker> logger) : BackgroundService
         var healthCheck  = new ServerHealthService(manager, backend, notify, config);
         var logWatcher   = new LogWatcherService(manager, backend, notify);
         _wake = wake; _health = healthCheck;
+        wake.SavedSettings = FindServer;
+        wake.IdleNotice += (id, text) => logger.LogInformation("{Server}: {Text}", FindServer(id)?.DisplayName ?? id, text);
         healthCheck.StartMonitoring();
 
         // Rules and settings can change in the client while a server runs, so the service reads the server's saved
@@ -437,6 +439,13 @@ public class Worker(ILogger<Worker> logger) : BackgroundService
                     runningIds.Add(cfg.Id);
                     var server = inst.Server;   // the live object — CurrentPlayers/PlayerCountUnknown are set on it, not on a reloaded copy
 
+                    // "Shut down when empty" ticked or cleared in the client while the server runs applies from here on.
+                    if (!_stopping && server.Status == ServerStatus.Running)
+                    {
+                        if (cfg.ShutDownWhenEmpty) _wake?.ArmIdleShutdown(cfg);
+                        else _wake?.DisarmIdleShutdown(cfg.Id);
+                    }
+
                     var players = await backend.GetOnlinePlayersAsync(server);
                     if (server.PlayerCountUnknown) continue;   // failed query ≠ everybody left
 
@@ -507,6 +516,9 @@ public class Worker(ILogger<Worker> logger) : BackgroundService
                     else if (!waiting.ContainsKey(cfg.Id))
                     {
                         waiting[cfg.Id] = DateTime.UtcNow;
+                        logger.LogInformation("{Server}: update waiting — {Reason}", cfg.DisplayName, live.PlayerCountUnknown
+                            ? "WGS cannot read the player count right now, so it can't tell whether the server is empty"
+                            : "players are online");
                         if (cfg.AnnouncePendingUpdate) await manager.WarnPlayersAsync(live, PendingUpdate.PlayerNotice);
                     }
                 }

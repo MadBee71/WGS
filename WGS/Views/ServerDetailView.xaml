@@ -600,8 +600,8 @@
 
                                 <!-- Shut down when empty -->
                                 <CheckBox IsChecked="{Binding ShutDownWhenEmpty}" Style="{StaticResource DarkCheckBox}"
-                                          Content="Shut down when empty (no players)" Margin="16,0,0,4"
-                                          ToolTip="Stops the server automatically after all players have left and the idle timeout has elapsed."/>
+                                          Content="Shut down when empty (no players)" Margin="0,4,0,4"
+                                          ToolTip="Stops the server automatically after all players have left and the idle timeout has elapsed. Works with or without Wake on demand. Only acts when WGS can read the server's player count."/>
                                 <StackPanel Orientation="Horizontal" Margin="16,0,0,8"
                                             Visibility="{Binding ShutDownWhenEmpty, Converter={StaticResource BoolToVis}}">
                                     <TextBlock Text="Idle timeout:" VerticalAlignment="Center" Foreground="#8B949E" FontSize="12" Margin="0,0,8,0"/>

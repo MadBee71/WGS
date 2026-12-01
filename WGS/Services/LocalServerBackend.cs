@@ -859,12 +859,15 @@ public class LocalServerBackend : IServerBackend
         {
             // Factorio has neither a Source-compatible A2S query nor a REST players endpoint —
             // the only live source is its own console output (FactorioPlayerTracker).
-            var known = _manager.GetInstance(server.Id)?.FactorioPlayers?.GetKnownPlayers() ?? [];
+            var instance = _manager.GetInstance(server.Id);
+            var known = instance?.FactorioPlayers?.GetKnownPlayers() ?? [];
             parsed = known.Select(k => new OnlinePlayer { Name = k.Name, ConnectedSeconds = k.ConnectedSeconds }).ToList();
-            server.PlayerCountUnknown = false;
+            // Without the console output (a reattached server) an empty tracker does not mean an empty server.
+            server.PlayerCountUnknown = instance?.CapturesOutput != true;
         }
         else
         {
+            server.PlayerCountUnknown = true;   // no way to ask this game
             return [];
         }
 

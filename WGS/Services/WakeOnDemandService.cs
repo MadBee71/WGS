@@ -23,6 +23,13 @@ public sealed class WakeOnDemandService : IDisposable
     /// <summary>Raised after an idle-shutdown backup completes, so an open Backups tab can refresh.</summary>
     public event Action<string>? ServerBackedUp;
 
+    /// <summary>What idle shutdown did or could not do (server id, text). Also written to the server's console.</summary>
+    public event Action<string, string>? IdleNotice;
+
+    /// <summary>Reads a server's saved settings again. Set by the Windows service, whose settings are changed by the
+    /// client; the WGS window leaves it null because it shares the server object with its own checkboxes.</summary>
+    public Func<string, GameServer?>? SavedSettings { get; set; }
+
     public WakeOnDemandService(ServerManagerService manager, IServerBackend backend, BackupService backup, NotificationService notifications)
     {
         _manager = manager;
@@ -224,7 +231,8 @@ public sealed class WakeOnDemandService : IDisposable
     private async Task IdleWatchAsync(GameServer server, CancellationToken ct)
     {
         var idleStart = DateTime.UtcNow;
-        var timeout   = TimeSpan.FromMinutes(Math.Max(1, server.ShutDownIdleMinutes));
+        var lastKnown = DateTime.UtcNow;
+        var warnedUnknown = false;
         const int PollMs = 120_000; // check every 2 minutes
 
         try
@@ -236,24 +244,47 @@ public sealed class WakeOnDemandService : IDisposable
                 var inst = _manager.GetInstance(server.Id);
                 if (inst == null) break; // server removed
 
-                var players = inst.Server.CurrentPlayers;
-                // A failed player query (A2S blocked, REST down, still booting) is not "empty": never
-                // count it towards the idle timeout, or a populated server would be shut down.
-                if (players > 0 || inst.Server.PlayerCountUnknown)
+                GameServer? settings;
+                try { settings = SavedSettings == null ? server : SavedSettings(server.Id); }
+                catch { continue; } // settings file busy — look again next time
+                if (settings == null || !settings.ShutDownWhenEmpty) break; // switched off while running
+                var minutes = Math.Max(1, settings.ShutDownIdleMinutes);
+                var timeout = TimeSpan.FromMinutes(minutes);
+
+                // A failed player query (A2S blocked, REST down, still booting) or a game WGS cannot ask is not
+                // "empty": never count it towards the idle timeout, or a populated server would be shut down.
+                if (inst.Server.PlayerCountUnknown)
+                {
+                    idleStart = DateTime.UtcNow;
+                    // Not right away: a server that is still booting does not answer either.
+                    if (!warnedUnknown && DateTime.UtcNow - lastKnown >= TimeSpan.FromMinutes(Math.Max(10, minutes)))
+                    {
+                        warnedUnknown = true;
+                        Report(server.Id, "[Shut down when empty] WGS cannot read this server's player count, so the server is not shut down.",
+                            ConsoleMessageType.Warning);
+                    }
+                    continue;
+                }
+
+                lastKnown = DateTime.UtcNow;
+                warnedUnknown = false;
+                if (inst.Server.CurrentPlayers > 0)
                 {
                     idleStart = DateTime.UtcNow; // reset idle clock
                 }
                 else if (DateTime.UtcNow - idleStart >= timeout)
                 {
-                    lock (_lock)
+                    // The watcher stays registered until the stop is over, so that no second one starts meanwhile.
+                    lock (_lock) { _idleShutdownTimes[server.Id] = DateTime.UtcNow; }
+                    Report(server.Id, $"[Shut down when empty] No players for {minutes} min — stopping the server.");
+                    try { await _manager.StopAsync(settings); }
+                    catch (Exception ex)
                     {
-                        _idleWatchers.Remove(server.Id);
-                        _idleShutdownTimes[server.Id] = DateTime.UtcNow;
+                        Report(server.Id, $"[Shut down when empty] Stopping the server failed: {ex.Message}", ConsoleMessageType.Warning);
                     }
-                    try { await _manager.StopAsync(server); } catch { }
-                    if (server.BackupOnShutdown)
+                    if (settings.BackupOnShutdown)
                     {
-                        try { await _backup.CreateBackupAsync(server); ServerBackedUp?.Invoke(server.Id); } catch { }
+                        try { await _backup.CreateBackupAsync(settings); ServerBackedUp?.Invoke(server.Id); } catch { }
                     }
                     return;
                 }
@@ -268,6 +299,12 @@ public sealed class WakeOnDemandService : IDisposable
                     _idleWatchers.Remove(server.Id);
             }
         }
+    }
+
+    private void Report(string serverId, string text, ConsoleMessageType type = ConsoleMessageType.System)
+    {
+        _manager.InjectLogLine(serverId, text, type);
+        IdleNotice?.Invoke(serverId, text);
     }
 
     public void Dispose()

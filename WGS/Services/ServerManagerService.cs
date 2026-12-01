@@ -51,6 +51,7 @@ public class ServerInstance
     public ServerInstance(GameServer server)
     {
         Server = server;
+        server.PlayerCountUnknown = true;   // a count from an earlier run says nothing about this one
         if (server.GameId == "valheim") ValheimPlayers = new ValheimPlayerTracker();
         if (server.GameId == "factorio") FactorioPlayers = new FactorioPlayerTracker();
         if (server.GameId == "enshrouded") EnshroudedPlayers = new EnshroudedPlayerTracker();
