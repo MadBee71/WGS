@@ -441,7 +441,7 @@ public class ServerManagerService
         // Suppress duplicates seen within a 200 ms window across both streams.
         var _recentLines = new System.Collections.Concurrent.ConcurrentDictionary<string, long>();
 
-        void AddLog(string text, ConsoleMessageType type)
+        void AddLog(string text, ConsoleMessageType type, bool dedupe = true)
         {
             // FXServer/txAdmin (and some other engines) colorize stdout with ANSI escape
             // codes even when piped to a non-tty — strip them or the embedded console
@@ -449,8 +449,11 @@ public class ServerManagerService
             text = AnsiEscapeRegex.Replace(text, "");
             var now = System.Diagnostics.Stopwatch.GetTimestamp();
             var threshold = System.Diagnostics.Stopwatch.Frequency / 5; // 200 ms
-            if (_recentLines.TryGetValue(text, out var seen) && (now - seen) < threshold) return;
-            _recentLines[text] = now;
+            if (dedupe)
+            {
+                if (_recentLines.TryGetValue(text, out var seen) && (now - seen) < threshold) return;
+                _recentLines[text] = now;
+            }
             inst.ValheimPlayers?.OnLogLine(text);
             inst.FactorioPlayers?.OnLogLine(text);
             inst.MinecraftPlayers?.OnLogLine(text);
@@ -461,10 +464,32 @@ public class ServerManagerService
         }
 
         var stdoutSeen = false;
+
+        // A plugin whose log file holds everything stdout has and more: stdout is held until the file is found, then
+        // dropped; if the file never turns up the held lines are shown after all (see IConsoleLogPlugin).
+        var logFileReplacesStdout = !native && plugin is IConsoleLogPlugin { LogFileReplacesStdout: true };
+        var heldStdout = new List<string>();
+        var heldLock = new object();
+        var logFileOpened = false;
+        var logFollowEnded = false;
+        var logGaveUp = false;
+
         proc.OutputDataReceived += (_, e) =>
         {
             if (e.Data == null) return;
-            stdoutSeen = true;
+            if (logFileReplacesStdout)
+            {
+                lock (heldLock)
+                {
+                    if (logFileOpened) return;                       // the file has these lines
+                    if (!logFollowEnded)
+                    {
+                        if (heldStdout.Count < 5000) heldStdout.Add(e.Data);
+                        return;
+                    }
+                }
+            }
+            else stdoutSeen = true;
             if (plugin.IsNoiseLine(e.Data)) return;
             AddLog(e.Data, DetectType(e.Data));
         };
@@ -600,10 +625,38 @@ public class ServerManagerService
             if (plugin is IConsoleLogPlugin logPlugin)
             {
                 var (folder, pattern) = logPlugin.GetConsoleLog(server);
-                _ = FollowLogFileAsync(proc, folder, pattern, f => logPlugin.IsRunLog(f, startedUtc), () => stdoutSeen, line =>
+                var follow = FollowLogFileAsync(proc, folder, pattern, f => logPlugin.IsRunLog(f, startedUtc), () => stdoutSeen || logGaveUp, line =>
                 {
-                    if (logPlugin.FormatLogLine(line) is { } text) AddLog(text, DetectType(text));
+                    if (logGaveUp) return;   // stdout has been shown instead
+                    // The log file is the only source of these lines, so a line repeated in it is shown as often as it is written.
+                    if (logPlugin.FormatLogLine(line) is { } text) AddLog(text, DetectType(text), dedupe: !logFileReplacesStdout);
+                }, () =>
+                {
+                    lock (heldLock) { if (!logGaveUp) { logFileOpened = true; heldStdout.Clear(); } }
                 });
+
+                if (logFileReplacesStdout)
+                {
+                    // A log file that has not appeared after a minute is not going to: stop waiting for it.
+                    _ = Task.Delay(TimeSpan.FromSeconds(60)).ContinueWith(_ =>
+                    {
+                        lock (heldLock) { if (!logFileOpened) logGaveUp = true; }
+                    });
+
+                    _ = follow.ContinueWith(_ =>
+                    {
+                        // The file never turned up (or the run ended first): show what stdout had after all.
+                        List<string> unshown;
+                        lock (heldLock)
+                        {
+                            logFollowEnded = true;
+                            unshown = logFileOpened ? [] : [.. heldStdout];
+                            heldStdout.Clear();
+                        }
+                        foreach (var text in unshown)
+                            if (!plugin.IsNoiseLine(text)) AddLog(text, DetectType(text));
+                    });
+                }
             }
         }
         else
@@ -659,7 +712,7 @@ public class ServerManagerService
 
     /// <summary>Follows the newest log file the run creates, line by line, until the process has exited.</summary>
     private static async Task FollowLogFileAsync(Process proc, string folder, string pattern, Func<FileInfo, bool> isRunLog,
-        Func<bool> notNeeded, Action<string> onLine)
+        Func<bool> notNeeded, Action<string> onLine, Action? onOpened = null)
     {
         try
         {
@@ -676,6 +729,7 @@ public class ServerManagerService
 
             using var stream = new FileStream(file.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             using var reader = new StreamReader(stream);
+            onOpened?.Invoke();
             var partial = new System.Text.StringBuilder();
             var buffer = new char[4096];
             while (!notNeeded())

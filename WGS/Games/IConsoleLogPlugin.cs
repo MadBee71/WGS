@@ -17,6 +17,14 @@ public interface IConsoleLogPlugin
     /// </summary>
     bool OwnHiddenConsole => false;
 
+    /// <summary>
+    /// True when the log file is the complete record and what reaches stdout is only a part of it (Icarus: stdout has the
+    /// Display-level lines, the file everything the game's own console window used to show). WGS then shows the file and
+    /// not stdout, so the console has every line once and in order. Until the file is found, stdout lines are held
+    /// back, and they are shown after all if the file never appears.
+    /// </summary>
+    bool LogFileReplacesStdout => false;
+
     /// <summary>Whether a file matching the pattern is the log of the run started at <paramref name="startedUtc"/>.</summary>
     bool IsRunLog(System.IO.FileInfo file, DateTime startedUtc) => file.CreationTimeUtc >= startedUtc.AddSeconds(-2);
 
