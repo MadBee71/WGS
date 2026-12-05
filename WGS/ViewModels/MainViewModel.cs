@@ -568,6 +568,7 @@ public partial class MainViewModel : BaseViewModel
     private void LoadServers()
     {
         int num = 1;
+        _config.BackupWgsConfigDaily();   // once a day: server list, settings, dashboard users
         foreach (var srv in _config.LoadServers())
         {
             srv.Status = ServerStatus.Stopped;
@@ -589,6 +590,13 @@ public partial class MainViewModel : BaseViewModel
         SelectedServer = Servers.FirstOrDefault();
         RefreshCounts();
         _tray.SetStatus(RunningCount, TotalServers);
+
+        // servers.json could not be read: say so once the window is up, instead of silently showing an empty list.
+        if (_config.LoadWarning is { } warning)
+            _ = WpfApplication.Current?.Dispatcher?.BeginInvoke(() =>
+                System.Windows.MessageBox.Show(warning, "WGS - server list", System.Windows.MessageBoxButton.OK,
+                    System.Windows.MessageBoxImage.Warning),
+                System.Windows.Threading.DispatcherPriority.ApplicationIdle);
     }
 
     private ServerViewModel? FindServer(string id) => Servers.FirstOrDefault(v => v.Server.Id == id);
@@ -1007,6 +1015,8 @@ public partial class MainViewModel : BaseViewModel
     {
         foreach (var vm in Servers)
             await vm.CreateBackupCommand.ExecuteAsync(null);
+        // The per-server backups hold game data only: also keep WGS's own server list, settings and dashboard users.
+        await Task.Run(() => _config.BackupWgsConfig());
     }
 
     [RelayCommand]

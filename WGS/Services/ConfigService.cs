@@ -226,13 +226,213 @@ public class ConfigService
         try
         {
             var list = JsonConvert.DeserializeObject<List<GameServer>>(File.ReadAllText(ServersFile));
-            return list?.Count > 0 ? list : [];
+            if (list?.Count > 0) return list;
+            WarnIfHistoryHasServers();
+            return [];
         }
-        catch { return []; }
+        catch { return RecoverUnreadableServers(); }
+    }
+
+    /// <summary>The list is empty. That can be intended, so nothing is restored by itself - but if an earlier copy had
+    /// servers, say so and name it, instead of showing an empty list as if nothing had happened.</summary>
+    private void WarnIfHistoryHasServers()
+    {
+        try
+        {
+            if (!Directory.Exists(HistoryDir)) return;
+            var copy = new DirectoryInfo(HistoryDir).GetFiles("servers-*.json")
+                .Where(f => !f.Name.StartsWith("servers-unreadable-", StringComparison.Ordinal))
+                .OrderByDescending(f => f.LastWriteTimeUtc)
+                .FirstOrDefault(f => TryParseServers(f.FullName) != null);
+            if (copy == null) return;
+            LoadWarning = $"The server list is empty, but WGS has an earlier copy with servers in it: {copy.FullName} " +
+                          $"(saved {copy.LastWriteTime:d.M.yyyy HH:mm}). If you did not remove them yourself, close WGS and copy that file over " +
+                          $"{ServersFile}. Do not start any server before that.";
+        }
+        catch { }
+    }
+
+    /// <summary>Set when servers.json could not be read at load: what WGS did about it (the unreadable file is kept, and
+    /// an older copy was used if there was one). The window shows it once; null when everything loaded normally.</summary>
+    public string? LoadWarning { get; private set; }
+
+    private string HistoryDir => Path.Combine(AppDataPath, "servers_history");
+    private string? _unreadableSeen;
+    private static readonly object ServersLock = new();
+
+    private static List<GameServer>? TryParseServers(string path)
+    {
+        try
+        {
+            var list = JsonConvert.DeserializeObject<List<GameServer>>(File.ReadAllText(path));
+            return list?.Count > 0 ? list : null;
+        }
+        catch { return null; }
+    }
+
+    /// <summary>servers.json exists but cannot be parsed. Returning an empty list here used to be followed by a save that
+    /// wrote the empty list over the file (and over its .bak). Now the unreadable file is kept as it is, and the newest
+    /// readable copy (.bak, then the history) is used instead.</summary>
+    private List<GameServer> RecoverUnreadableServers()
+    {
+        lock (ServersLock)
+        {
+            string? kept = null;
+            try
+            {
+                var info = new FileInfo(ServersFile);
+                var stamp = $"{info.Length}-{info.LastWriteTimeUtc.Ticks}";
+                if (_unreadableSeen != stamp)   // the service reads this file all the time: keep each unreadable version once
+                {
+                    _unreadableSeen = stamp;
+                    Directory.CreateDirectory(HistoryDir);
+                    kept = Path.Combine(HistoryDir, $"servers-unreadable-{DateTime.Now:yyyyMMdd-HHmmss}.json");
+                    File.Copy(ServersFile, kept, overwrite: true);
+                    Prune(HistoryDir, "servers-unreadable-*.json", 10);
+                }
+            }
+            catch { }
+
+            var candidates = new List<string> { ServersFile + ".bak" };
+            try
+            {
+                if (Directory.Exists(HistoryDir))
+                    candidates.AddRange(new DirectoryInfo(HistoryDir).GetFiles("servers-*.json")
+                        .Where(f => !f.Name.StartsWith("servers-unreadable-", StringComparison.Ordinal))
+                        .OrderByDescending(f => f.LastWriteTimeUtc).Select(f => f.FullName));
+            }
+            catch { }
+
+            foreach (var path in candidates)
+            {
+                if (!File.Exists(path)) continue;
+                var list = TryParseServers(path);
+                if (list == null) continue;
+                if (kept != null)
+                    LoadWarning = $"WGS could not read servers.json, so it loaded your servers from an older copy ({Path.GetFileName(path)}). " +
+                                  $"The unreadable file was kept as {kept}.";
+                return list;
+            }
+
+            if (kept != null)
+                LoadWarning = $"WGS could not read servers.json and found no older copy to use, so the server list is empty. " +
+                              $"The unreadable file was kept as {kept} - do not delete it.";
+            return [];
+        }
     }
 
     public void SaveServers(IEnumerable<GameServer> servers)
-        => WriteAtomic(ServersFile, JsonConvert.SerializeObject(servers, Formatting.Indented));
+    {
+        var list = servers.ToList();
+        var json = JsonConvert.SerializeObject(list, Formatting.Indented);
+        lock (ServersLock)
+        {
+            ArchiveServersBeforeSave(list.Count);
+            WriteAtomic(ServersFile, json);
+        }
+    }
+
+    /// <summary>Keeps the previous servers.json before it is replaced: always when the new list is empty but the old one
+    /// was not (the .bak is overwritten by the very next save, so this is what survives), and once a day otherwise.
+    /// Never throws: a failed archive must not stop the save.</summary>
+    private void ArchiveServersBeforeSave(int newCount)
+    {
+        try
+        {
+            if (!File.Exists(ServersFile)) return;
+            Newtonsoft.Json.Linq.JArray old;
+            try { old = Newtonsoft.Json.Linq.JArray.Parse(File.ReadAllText(ServersFile)); }
+            catch (JsonException)
+            {
+                // Not readable as a list: keep it before it is replaced (unless it is just empty).
+                if (new FileInfo(ServersFile).Length <= 2) return;
+                Directory.CreateDirectory(HistoryDir);
+                File.Copy(ServersFile, Path.Combine(HistoryDir, $"servers-unreadable-{DateTime.Now:yyyyMMdd-HHmmss}.json"), overwrite: true);
+                Prune(HistoryDir, "servers-unreadable-*.json", 10);
+                return;
+            }
+            if (old.Count == 0) return;
+
+            Directory.CreateDirectory(HistoryDir);
+            if (newCount == 0)
+            {
+                File.Copy(ServersFile, Path.Combine(HistoryDir, $"servers-before-empty-{DateTime.Now:yyyyMMdd-HHmmss}.json"), overwrite: true);
+                Prune(HistoryDir, "servers-before-empty-*.json", 10);
+            }
+            var daily = Path.Combine(HistoryDir, $"servers-{DateTime.Now:yyyyMMdd}.json");
+            if (!File.Exists(daily))
+            {
+                File.Copy(ServersFile, daily);
+                Prune(HistoryDir, "servers-2*.json", 30);
+            }
+        }
+        catch { }
+    }
+
+    /// <summary>Copies WGS's own data (server list, settings, dashboard users, scheduled tasks - every file directly in
+    /// WGS_Data) to WGS_Data\wgs_config_backups\&lt;timestamp&gt;. The per-server backups only hold game data, so this is
+    /// what protects the list itself. Keeps the 20 newest. Returns the folder, or null if nothing could be copied.</summary>
+    public string? BackupWgsConfig()
+    {
+        try
+        {
+            var root = Path.Combine(AppDataPath, "wgs_config_backups");
+            var dest = Path.Combine(root, DateTime.Now.ToString("yyyyMMdd-HHmmss"));
+            Directory.CreateDirectory(dest);
+            int copied = 0;
+            lock (ServersLock)
+            {
+                foreach (var file in Directory.GetFiles(AppDataPath))
+                {
+                    var name = Path.GetFileName(file);
+                    if (name.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase)) continue;
+                    try
+                    {
+                        // Shared read: users.db may be open in the dashboard at the same moment.
+                        using var src = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                        using var dst = new FileStream(Path.Combine(dest, name), FileMode.Create, FileAccess.Write);
+                        src.CopyTo(dst);
+                        copied++;
+                    }
+                    catch { }
+                }
+            }
+            if (copied == 0) { try { Directory.Delete(dest, true); } catch { } return null; }
+            try
+            {
+                foreach (var d in new DirectoryInfo(root).GetDirectories().OrderByDescending(d => d.Name).Skip(20))
+                    try { d.Delete(true); } catch { }
+            }
+            catch { }
+            return dest;
+        }
+        catch { return null; }
+    }
+
+    /// <summary>Same as <see cref="BackupWgsConfig"/>, but only if no copy has been made today.</summary>
+    public void BackupWgsConfigDaily()
+    {
+        try
+        {
+            var root = Path.Combine(AppDataPath, "wgs_config_backups");
+            var today = DateTime.Now.ToString("yyyyMMdd");
+            // An empty list is not worth a daily slot: it would push out the good copies after 20 days.
+            if (File.Exists(ServersFile) && new FileInfo(ServersFile).Length <= 2) return;
+            if (Directory.Exists(root) && Directory.GetDirectories(root, today + "-*").Length > 0) return;
+            BackupWgsConfig();
+        }
+        catch { }
+    }
+
+    private static void Prune(string folder, string pattern, int keep)
+    {
+        try
+        {
+            foreach (var f in new DirectoryInfo(folder).GetFiles(pattern).OrderByDescending(f => f.LastWriteTimeUtc).Skip(keep))
+                try { f.Delete(); } catch { }
+        }
+        catch { }
+    }
 
     /// <summary>Deletes the old %AppData%\WGS folder after a successful migration, if the user
     /// chose to via the one-time migration dialog. No-op if there was nothing to migrate.</summary>
