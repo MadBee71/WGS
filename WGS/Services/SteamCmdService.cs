@@ -51,7 +51,9 @@ public class SteamCmdService
         }
     }
 
-    public async Task InstallOrUpdateAsync(string serverId, int appId, string installPath, string? login = null, string? password = null, string? branch = null, string? branchPassword = null)
+    /// <param name="validate">Also check every game file against Steam and download the ones that are missing or
+    /// differ (SteamCMD "validate"). Files that came with the game and were edited are put back to the original.</param>
+    public async Task InstallOrUpdateAsync(string serverId, int appId, string installPath, string? login = null, string? password = null, string? branch = null, string? branchPassword = null, bool validate = false)
     {
         if (!IsInstalled) await DownloadSteamCmdAsync(serverId);
 
@@ -81,6 +83,8 @@ public class SteamCmdService
 
         var branchArg = string.IsNullOrEmpty(branch) ? "" : $" -beta {branch}";
         if (!string.IsNullOrEmpty(branch) && !string.IsNullOrEmpty(branchPassword)) branchArg += $" -betapassword {branchPassword}";
+
+        if (validate) branchArg += " validate";
 
         string Args(string loginArg) => $"+force_install_dir \"{installPath}\" {loginArg} +app_update {appId}{branchArg} +quit";
 

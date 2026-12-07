@@ -21,6 +21,8 @@ public partial class AddScheduleTaskDialog : Window
             CommandPanel.Visibility  = CbAction.SelectedIndex == 5 ? Visibility.Visible : Visibility.Collapsed;
         if (BroadcastPanel != null)
             BroadcastPanel.Visibility = CbAction.SelectedIndex == 8 ? Visibility.Visible : Visibility.Collapsed;
+        if (CleanupPanel != null)
+            CleanupPanel.Visibility = CbAction.SelectedIndex == 9 ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void CbQuickCommand_SelectionChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
@@ -45,6 +47,7 @@ public partial class AddScheduleTaskDialog : Window
             6 => ScheduledActionType.Wipe,
             7 => ScheduledActionType.WipeMap,
             8 => ScheduledActionType.Broadcast,
+            9 => ScheduledActionType.CleanOldFiles,
             _ => (ScheduledActionType)CbAction.SelectedIndex,
         };
 
@@ -56,6 +59,13 @@ public partial class AddScheduleTaskDialog : Window
         if (action == ScheduledActionType.Broadcast && string.IsNullOrWhiteSpace(TbBroadcast.Text))
         {
             System.Windows.MessageBox.Show("Enter the message to broadcast.", "Error");
+            return;
+        }
+
+        int cleanupDays = 0;
+        if (action == ScheduledActionType.CleanOldFiles && (!int.TryParse(TbCleanupDays.Text, out cleanupDays) || cleanupDays < 1))
+        {
+            System.Windows.MessageBox.Show("Enter the age in days (1 or more).", "Error");
             return;
         }
 
@@ -92,6 +102,7 @@ public partial class AddScheduleTaskDialog : Window
         {
             ScheduledActionType.QuickCommand => TbCommand.Text.Trim(),
             ScheduledActionType.Broadcast    => TbBroadcast.Text.Trim(),
+            ScheduledActionType.CleanOldFiles => cleanupDays.ToString(),
             _                                => string.Empty,
         };
 

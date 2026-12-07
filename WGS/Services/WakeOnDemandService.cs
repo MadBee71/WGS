@@ -157,7 +157,7 @@ public sealed class WakeOnDemandService : IDisposable
         // Via _backend (not _manager directly) so BackupOnStart/UpdateOnStart are honored — same
         // bug class as the Daily Restart/Scheduled tab fix (22.9.2026). The stop/idle-shutdown side
         // below already checks BackupOnShutdown directly, so only the wake side needed this.
-        try { await _backend.StartAsync(server); }
+        try { using (ServerEventLog.As("automatic: wake on demand")) await _backend.StartAsync(server); }
         catch { }
     }
 
@@ -277,7 +277,7 @@ public sealed class WakeOnDemandService : IDisposable
                     // The watcher stays registered until the stop is over, so that no second one starts meanwhile.
                     lock (_lock) { _idleShutdownTimes[server.Id] = DateTime.UtcNow; }
                     Report(server.Id, $"[Shut down when empty] No players for {minutes} min — stopping the server.");
-                    try { await _manager.StopAsync(settings); }
+                    try { using (ServerEventLog.As($"automatic: no players for {minutes} min")) await _manager.StopAsync(settings); }
                     catch (Exception ex)
                     {
                         Report(server.Id, $"[Shut down when empty] Stopping the server failed: {ex.Message}", ConsoleMessageType.Warning);

@@ -27,6 +27,9 @@ public class ServerInstance
     /// <summary>True when WGS reads this run's output, i.e. the server was not reattached or given its own window.</summary>
     public bool CapturesOutput;
 
+    /// <summary>Set by "Show window": WGS stops hiding the server's own windows.</summary>
+    public volatile bool WindowShownByUser;
+
     /// <summary>Set while Stop is in progress, so the game exiting by itself isn't handled as a crash.</summary>
     public volatile bool StopRequested;
 
@@ -47,6 +50,9 @@ public class ServerInstance
 
     /// <summary>Only allocated for Enshrouded — see EnshroudedPlayerTracker for why.</summary>
     public EnshroudedPlayerTracker? EnshroudedPlayers { get; }
+
+    /// <summary>The last tick rate the server wrote into its output (see IGamePlugin.ParseTickRateLogLine) and when.</summary>
+    public (TickRate Rate, DateTime AtUtc)? LogTickRate;
 
     public ServerInstance(GameServer server)
     {
@@ -131,8 +137,14 @@ public class ServerManagerService
     {
         _config  = config;
         _network = network;
+        ServerEventLog.Init(config.AppDataPath);
         AppDomain.CurrentDomain.ProcessExit += (_, _) => { if (!App.IsRestartingForUpdate) KillAll(); };
     }
+
+    /// <summary>The tick rate the server last wrote into its output, if it did so in the last 3 minutes.</summary>
+    public TickRate? GetLogTickRate(string serverId) =>
+        _running.TryGetValue(serverId, out var inst) && inst.LogTickRate is { } t && DateTime.UtcNow - t.AtUtc < TimeSpan.FromMinutes(3)
+            ? t.Rate : null;
 
     public ServerInstance? GetInstance(string serverId)
         => _running.TryGetValue(serverId, out var i) ? i : null;
@@ -190,10 +202,13 @@ public class ServerManagerService
                 server.RunningPid = 0;
                 _running.TryRemove(server.Id, out _);
                 SetStatus(server, ServerStatus.Stopped);
+                if (!inst.StopRequested)   // a Stop of its own writes "Stopped"
+                    ServerEventLog.Write(server, "Stopped unexpectedly", "the reattached process exited", "game server");
             };
             _running[server.Id] = inst;
             _network.RegisterServer(server.Id, p.Id);
             SetStatus(server, ServerStatus.Running);
+            ServerEventLog.Write(server, "Reattached", $"still running after WGS restarted (PID {p.Id})", "WGS");
             var msg = new ConsoleMessage { Text = $"[WGS] 🔌 Reattached to running process (PID {p.Id}) after WGS restart.", Type = ConsoleMessageType.Info };
             inst.AddToLog(msg);
             LogReceived?.Invoke(server.Id, msg);
@@ -464,12 +479,21 @@ public class ServerManagerService
             inst.FactorioPlayers?.OnLogLine(text);
             inst.MinecraftPlayers?.OnLogLine(text);
             inst.EnshroudedPlayers?.OnLogLine(text);
+            if (plugin.ParseTickRateLogLine(text) is { } tick) inst.LogTickRate = (tick, DateTime.UtcNow);
             var msg = new ConsoleMessage { Text = text, Type = type };
             inst.AddToLog(msg);
             LogReceived?.Invoke(server.Id, msg);
         }
 
         var stdoutSeen = false;
+
+        // A line the console does not show is still read for the tick rate (Arma Reforger's stats line is hidden).
+        bool IsHiddenLine(string line)
+        {
+            if (!plugin.IsNoiseLine(line)) return false;
+            if (plugin.ParseTickRateLogLine(line) is { } tick) inst.LogTickRate = (tick, DateTime.UtcNow);
+            return true;
+        }
 
         // A plugin whose log file holds everything stdout has and more: stdout is held until the file is found, then
         // dropped; if the file never turns up the held lines are shown after all (see IConsoleLogPlugin).
@@ -496,14 +520,14 @@ public class ServerManagerService
                 }
             }
             else stdoutSeen = true;
-            if (plugin.IsNoiseLine(e.Data)) return;
+            if (IsHiddenLine(e.Data)) return;
             AddLog(e.Data, DetectType(e.Data));
         };
 
         proc.ErrorDataReceived += (_, e) =>
         {
             if (e.Data == null) return;
-            if (plugin.IsNoiseLine(e.Data)) return;
+            if (IsHiddenLine(e.Data)) return;
             AddLog(e.Data, ConsoleMessageType.Error);
         };
 
@@ -522,9 +546,12 @@ public class ServerManagerService
 
                 SetStatus(server, ServerStatus.Stopped);
                 server.RunningPid = 0;
+                string exitCode;
+                try { exitCode = $"exit code {proc.ExitCode}"; } catch { exitCode = "exit code unknown"; }
 
                 if (!server.AutoRestart || !_running.ContainsKey(server.Id))
                 {
+                    ServerEventLog.Write(server, "Stopped unexpectedly", $"{exitCode}; auto-restart is off", "game server");
                     _running.TryRemove(server.Id, out _);
                     return;
                 }
@@ -549,12 +576,16 @@ public class ServerManagerService
                     server.AutoRestart = false;
                     SetStatus(server, ServerStatus.Error);
                     _running.TryRemove(server.Id, out _);
+                    ServerEventLog.Write(server, "Stopped unexpectedly",
+                        $"{exitCode}; {inst.CrashTimes.Count} times in 10 min — auto-restart turned off", "game server");
                     CrashLimitReached?.Invoke(server.Id);
                     return;
                 }
 
                 int delaySec = server.AutoRestartDelaySec > 0 ? server.AutoRestartDelaySec : 10;
                 inst.RestartCount++;
+                ServerEventLog.Write(server, "Stopped unexpectedly",
+                    $"{exitCode}; restarting in {delaySec} s (crash {inst.CrashTimes.Count}/{maxRetries} in 10 min)", "game server");
                 var delayMsg = new ConsoleMessage
                 {
                     Text = $"[WGS] âš  Server stopped unexpectedly (crash #{inst.CrashTimes.Count}/{maxRetries}). Restarting in {delaySec}s...",
@@ -573,8 +604,11 @@ public class ServerManagerService
                     return;
                 }
 
-                if (StartOnlyHook != null) await StartOnlyHook(server);
-                else await StartAsync(server);
+                using (ServerEventLog.As("automatic: restart after a crash"))
+                {
+                    if (StartOnlyHook != null) await StartOnlyHook(server);
+                    else await StartAsync(server);
+                }
             }
             catch (Exception ex)
             {
@@ -631,7 +665,7 @@ public class ServerManagerService
             // CreateNoWindow only suppresses the console host; some servers (e.g. Rust)
             // still create a Win32 window via AllocConsole/CreateWindow internally.
             // Poll until the window appears, then hide it completely.
-            _ = ApplyWindowStyleAsync(proc, SW_HIDE, 30);
+            _ = HideServerWindowsAsync(proc, () => inst.WindowShownByUser);
 
             // Servers that write to their own (hidden) console instead of stdout: show their log file. If the lines
             // do arrive on stdout (WGS started from a console), the file isn't repeated.
@@ -667,7 +701,7 @@ public class ServerManagerService
                             heldStdout.Clear();
                         }
                         foreach (var text in unshown)
-                            if (!plugin.IsNoiseLine(text)) AddLog(text, DetectType(text));
+                            if (!IsHiddenLine(text)) AddLog(text, DetectType(text));
                     });
                 }
             }
@@ -720,6 +754,7 @@ public class ServerManagerService
             FirewallService.AddRules(server);
 
         SetStatus(server, ServerStatus.Running);
+        ServerEventLog.Write(server, "Started", $"PID {proc.Id}");
         _ = WarnIfRconUnreachableAsync(server, plugin, inst);
     }
 
@@ -932,11 +967,13 @@ public class ServerManagerService
         _network.UnregisterServer(server.Id);
         if (server.FirewallAutoManage) FirewallService.RemoveRules(server);
 
-        if (inst.Process?.HasExited == false)
-            inst.Process.Kill(entireProcessTree: true);
+        bool forced = inst.Process?.HasExited == false;
+        if (forced)
+            inst.Process!.Kill(entireProcessTree: true);
 
         server.RunningPid = 0;
         SetStatus(server, ServerStatus.Stopped);
+        ServerEventLog.Write(server, "Stopped", forced ? "did not exit by itself, so the process was ended" : "");
     }
 
     private const int RconStopTimeoutSeconds = 90;
@@ -1187,10 +1224,13 @@ public class ServerManagerService
         _running.TryRemove(server.Id, out _);
         _network.UnregisterServer(server.Id);
         if (server.FirewallAutoManage) FirewallService.RemoveRules(server);
+        bool wasAlive;
+        try { wasAlive = inst.Process?.HasExited == false; } catch { wasAlive = false; }
         try { inst.Process?.Kill(entireProcessTree: true); }
         catch (InvalidOperationException) { /* process already dead â€” swallow */ }
         server.RunningPid = 0;
         SetStatus(server, ServerStatus.Stopped);
+        if (wasAlive) ServerEventLog.Write(server, "Killed", "ended without saving");
         return Task.CompletedTask;
     }
 
@@ -1223,6 +1263,37 @@ public class ServerManagerService
         catch { }
     }
 
+    /// <summary>
+    /// Keeps the server's own windows hidden while it runs. Looking only at the main window for its first 15 s missed
+    /// servers that open their window after loading the world and show it again later (7 Days to Die's own console
+    /// window appeared white and empty on the desktop). Stops once the user has asked to see the window.
+    /// </summary>
+    private static async Task HideServerWindowsAsync(System.Diagnostics.Process proc, Func<bool> shownByUser)
+    {
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        try
+        {
+            while (!proc.HasExited && !shownByUser())
+            {
+                await Task.Delay(watch.Elapsed < TimeSpan.FromSeconds(20) ? 500 : 3000);
+                if (shownByUser()) return;
+                var pid = (uint)proc.Id;
+                var found = new List<IntPtr>();
+                EnumWindows((hwnd, _) =>
+                {
+                    if (GetWindowThreadProcessId(hwnd, out var owner) != 0 && owner == pid && IsWindowVisible(hwnd)) found.Add(hwnd);
+                    return true;
+                }, IntPtr.Zero);
+                foreach (var hwnd in found) ShowWindow(hwnd, SW_HIDE);
+            }
+        }
+        catch { }
+    }
+
+    private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+    [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindowsProc callback, IntPtr lParam);
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hWnd);
     [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
     [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hWnd);
     private const int SW_HIDE            = 0; // hide window completely
@@ -1234,6 +1305,7 @@ public class ServerManagerService
         if (!_running.TryGetValue(server.Id, out var inst)) return;
         var proc = inst.Process;
         if (proc == null || proc.HasExited) return;
+        inst.WindowShownByUser = true;
         try
         {
             var hwnd = proc.MainWindowHandle;

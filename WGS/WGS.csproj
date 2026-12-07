@@ -6,10 +6,10 @@
     <UseWindowsForms>true</UseWindowsForms>
     <RootNamespace>WGS</RootNamespace>
     <AssemblyName>WindowsGameServer</AssemblyName>
-    <Version>1.5.50</Version>
-    <AssemblyVersion>1.5.50</AssemblyVersion>
-    <FileVersion>1.5.50</FileVersion>
-    <InformationalVersion>1.5.50</InformationalVersion>
+    <Version>1.5.51</Version>
+    <AssemblyVersion>1.5.51</AssemblyVersion>
+    <FileVersion>1.5.51</FileVersion>
+    <InformationalVersion>1.5.51</InformationalVersion>
     <ApplicationIcon>favicon.ico</ApplicationIcon>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
@@ -46,6 +46,7 @@
   <ItemGroup>
     <PackageReference Include="AvalonEdit" Version="6.3.1.120" />
     <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
+    <PackageReference Include="QRCoder" Version="1.9.0" />
     <!-- Override vulnerable transitive dependency from Microsoft.Data.Sqlite -->
     <PackageReference Include="SQLitePCLRaw.lib.e_sqlite3" Version="3.53.3" />
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.6.0" />
@@ -61,13 +62,7 @@
        exe itself stays small, but runtime compilation still works. -->
   <Target Name="ExcludeRoslynFromSingleFile" AfterTargets="ComputeFilesToPublish">
     <ItemGroup>
-      <ResolvedFileToPublish Update="@(ResolvedFileToPublish)"
-        ExcludeFromSingleFile="true"
-        Condition="
-          $([System.String]::Copy('%(Filename)').StartsWith('Microsoft.CodeAnalysis')) Or
-          $([System.String]::Copy('%(Filename)').StartsWith('Microsoft.CSharp')) Or
-          $([System.String]::Copy('%(Filename)').StartsWith('System.Reflection.Metadata')) Or
-          $([System.String]::Copy('%(Filename)').StartsWith('System.Collections.Immutable'))" />
+      <ResolvedFileToPublish Update="@(ResolvedFileToPublish)" ExcludeFromSingleFile="true" Condition="&#xA;          $([System.String]::Copy('%(Filename)').StartsWith('Microsoft.CodeAnalysis')) Or&#xA;          $([System.String]::Copy('%(Filename)').StartsWith('Microsoft.CSharp')) Or&#xA;          $([System.String]::Copy('%(Filename)').StartsWith('System.Reflection.Metadata')) Or&#xA;          $([System.String]::Copy('%(Filename)').StartsWith('System.Collections.Immutable'))" />
     </ItemGroup>
   </Target>
 </Project>

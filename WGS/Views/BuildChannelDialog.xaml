@@ -6,20 +6,20 @@
         ResizeMode="NoResize" WindowStyle="None"
         AllowsTransparency="True"
         Background="Transparent">
-    <Border Background="#1c2128" CornerRadius="10" BorderBrush="#30363d" BorderThickness="1">
+    <Border Background="{StaticResource BgDialogBrush}" CornerRadius="10" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1">
         <StackPanel Margin="24,20">
             <Grid Margin="0,0,0,6">
                 <TextBlock x:Name="TitleText" FontSize="14" FontWeight="SemiBold" Foreground="White"/>
                 <Button x:Name="RefreshButton" Content="🔄 Check updates" HorizontalAlignment="Right"
-                        Padding="8,3" FontSize="11" Background="#21262d" Foreground="White"
+                        Padding="8,3" FontSize="11" Background="{StaticResource BgSurface2Brush}" Foreground="White"
                         BorderThickness="0" Cursor="Hand" Click="RefreshClick"
                         ToolTip="Re-check the latest Recommended/Latest build numbers from Cfx.re"/>
             </Grid>
             <TextBlock Text="Which build should WGS install?" FontSize="12"
-                       Foreground="#8b949e" Margin="0,0,0,18"/>
+                       Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,18"/>
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                 <Button Content="Cancel" Width="80" Height="32" Margin="0,0,8,0"
-                        Background="#21262d" Foreground="White" BorderThickness="0"
+                        Background="{StaticResource BgSurface2Brush}" Foreground="White" BorderThickness="0"
                         Cursor="Hand" Click="CancelClick"/>
                 <Button x:Name="RecommendedButton" Width="150" Height="32" Margin="0,0,8,0"
                         Background="#238636" Foreground="White" BorderThickness="0"

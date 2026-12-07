@@ -19,6 +19,9 @@ public class WebApiService : IDisposable
     private readonly Dictionary<string, DateTime> _lastPublicWake = new();
     private static readonly TimeSpan PublicWakeCooldown = TimeSpan.FromSeconds(60);
 
+    // Failed dashboard logins per client address and per username (see LoginGuard).
+    private readonly LoginGuard _loginGuard = new();
+
     public bool   IsRunning   { get; private set; }
     public int    Port        { get; private set; } = 8765;
     // Fallback single-token (used when UserService is not available)
@@ -31,12 +34,15 @@ public class WebApiService : IDisposable
 
     // Callbacks wired by MainViewModel
     public Func<IEnumerable<GameServer>>?                   GetServers    { get; set; }
+    /// <summary>The server's tick rate (game web API or the server's own log output); null = no reading.</summary>
+    public Func<GameServer, Task<Games.TickRate?>>?         GetTickRate   { get; set; }
     public Func<string, Task>?                              StartServer   { get; set; }
     public Func<string, Task>?                              StopServer    { get; set; }
     /// <summary>Force-kills the process (distinct from a graceful Stop) — IServerBackend.KillAsync.</summary>
     public Func<string, Task>?                              KillServer    { get; set; }
     public Func<string, Task>?                              RestartServer { get; set; }
     public Func<string, Task>?                              UpdateServer  { get; set; }
+    public Func<string, Task>?                              ValidateServer { get; set; }
     public Func<string, Task>?                              BackupServer  { get; set; }
     public Func<string, string, Task>?                      SendCmd       { get; set; }
     public Func<SystemMetrics>?                             GetMetrics    { get; set; }
@@ -51,6 +57,8 @@ public class WebApiService : IDisposable
     public Func<string, IEnumerable<(string fileName, string sizeText, DateTime createdAt)>>? GetBackups { get; set; }
     /// <summary>Restores a backup by filename for a server. Returns error message or null on success.</summary>
     public Func<string, string, Task<string?>>? RestoreBackup { get; set; }
+    /// <summary>(sourceServerId, backupFileName, targetServerId) → error text or null.</summary>
+    public Func<string, string, string, Task<string?>>? RestoreBackupAsNew { get; set; }
     public Func<string, int, IEnumerable<(DateTime time, double cpu, long memMb)>>? GetPerfSamples { get; set; }
     /// <summary>Save a note for a server. Returns error or null on success.</summary>
     public Func<string, string, Task<string?>>? SaveNote { get; set; }
@@ -354,23 +362,40 @@ public class WebApiService : IDisposable
         // the point: this is how a dashboard user gets one in the first place).
         if (req.HttpMethod == "POST" && path == "/api/login")
         {
-            using var loginReader = new System.IO.StreamReader(req.InputStream);
-            var loginBody = await loginReader.ReadToEndAsync();
+            var address = LoginGuard.ClientAddress(req);
             JsonDocument loginDoc;
-            try { loginDoc = JsonDocument.Parse(loginBody.Length > 0 ? loginBody : "{}"); }
+            try { loginDoc = await ParseBodyAsync(req); }
             catch { resp.StatusCode = 400; await SendJson(resp, new { error = "Invalid request" }); return; }
             using (loginDoc)
             {
                 var username = loginDoc.RootElement.TryGetProperty("username", out var u) ? u.GetString() ?? "" : "";
                 var password = loginDoc.RootElement.TryGetProperty("password", out var p) ? p.GetString() ?? "" : "";
-                if (Users == null || !Users.ValidatePassword(username, password, out var loggedInUser) || loggedInUser == null)
+                var code     = loginDoc.RootElement.TryGetProperty("code",     out var c) ? c.GetString() ?? "" : "";
+
+                if (await RefuseIfBlockedAsync(resp, address, username)) return;
+                if (Users == null) { resp.StatusCode = 401; await SendJson(resp, new { error = "Invalid username or password" }); return; }
+
+                var outcome = Users.Login(username, password, code, address, out var loggedInUser);
+                switch (outcome)
                 {
-                    resp.StatusCode = 401;
-                    await SendJson(resp, new { error = "Invalid username or password" });
-                    return;
+                    case LoginOutcome.Ok when loggedInUser != null:
+                        _loginGuard.RecordSuccess(address, username);
+                        await SendJson(resp, new { token = loggedInUser.Token, username = loggedInUser.Username, role = loggedInUser.RoleLabel });
+                        return;
+                    case LoginOutcome.NeedCode:
+                        // The password was right; nothing is counted as a failure yet.
+                        resp.StatusCode = 401;
+                        await SendJson(resp, new { error = "Enter the code from your authenticator app", needCode = true });
+                        return;
+                    default:
+                        if (_loginGuard.RecordFailure(address, username))
+                            Users.WriteAudit(username, "login_blocked", $"too many failed attempts from {address}");
+                        resp.StatusCode = 401;
+                        await SendJson(resp, outcome == LoginOutcome.BadCode
+                            ? new { error = "Wrong code", needCode = true }
+                            : (object)new { error = "Invalid username or password" });
+                        return;
                 }
-                await SendJson(resp, new { token = loggedInUser.Token, username = loggedInUser.Username, role = loggedInUser.RoleLabel });
-                return;
             }
         }
 
@@ -403,6 +428,10 @@ public class WebApiService : IDisposable
         // Viewer role can't change server state (only applies to user-account logins)
         bool isViewer = authedUser?.Role == UserRole.Viewer;
 
+        // Server history credits what this request sets off to the dashboard user. The master token is
+        // WGS itself (the desktop app in service mode, or the owner's own scripts), so it stays "WGS".
+        using var actor = authedUser != null ? ServerEventLog.As($"web: {authedUser.Username}") : null;
+
         // Per-server access restriction (WgsUser.AllowedServerIds) — applies uniformly to every
         // /api/servers/{id}/... route, regardless of sub-action, before any route-specific parsing
         // below. Empty AllowedServerIds = unrestricted (existing behavior, unchanged). The master
@@ -429,6 +458,12 @@ public class WebApiService : IDisposable
                     role       = authedUser?.RoleLabel ?? "Admin",
                     restricted = authedUser != null && authedUser.AllowedServerIds.Count > 0,
                 });
+                return;
+            }
+
+            if (path.StartsWith("/api/account/"))
+            {
+                await HandleAccountAsync(req, resp, path, authedUser);
                 return;
             }
 
@@ -540,6 +575,33 @@ public class WebApiService : IDisposable
                 var err = RestoreBackup != null ? await RestoreBackup(serverId, fileName) : "Restore not available";
                 if (err != null) { resp.StatusCode = 400; await SendJson(resp, new { error = err }); return; }
                 Users?.WriteAudit(authedUser?.Username ?? "api", "restore", $"server={serverId} file={fileName}");
+                await SendJson(resp, new { ok = true });
+                return;
+            }
+
+            // POST /api/servers/{targetId}/restore-from-backup  body: { sourceId, fileName }
+            // Fills a newly created server from another server's backup (Restore as new server).
+            if (req.HttpMethod == "POST" && backupParts.Length == 4
+                && backupParts[0] == "api" && backupParts[1] == "servers" && backupParts[3] == "restore-from-backup")
+            {
+                if (isViewer) { resp.StatusCode = 403; await SendJson(resp, new { error = "Forbidden" }); return; }
+                var targetId = backupParts[2];
+                using var rnDoc = await ParseBodyAsync(req);
+                var sourceId = rnDoc.RootElement.TryGetProperty("sourceId", out var si) ? si.GetString() ?? "" : "";
+                var rnFile   = rnDoc.RootElement.TryGetProperty("fileName", out var rf) ? rf.GetString() ?? "" : "";
+                if (string.IsNullOrWhiteSpace(sourceId) || string.IsNullOrWhiteSpace(rnFile)
+                    || rnFile != System.IO.Path.GetFileName(rnFile) || rnFile.IndexOfAny(System.IO.Path.GetInvalidFileNameChars()) >= 0)
+                {
+                    resp.StatusCode = 400; await SendJson(resp, new { error = "sourceId and a plain fileName are required" }); return;
+                }
+                // The per-server check above covered the target; the backup's server must be allowed too.
+                if (authedUser != null && authedUser.AllowedServerIds.Count > 0 && !authedUser.AllowedServerIds.Contains(sourceId))
+                {
+                    resp.StatusCode = 403; await SendJson(resp, new { error = "You don't have access to this server" }); return;
+                }
+                var rnErr = RestoreBackupAsNew != null ? await RestoreBackupAsNew(sourceId, rnFile, targetId) : "Restore not available";
+                if (rnErr != null) { resp.StatusCode = 400; await SendJson(resp, new { error = rnErr }); return; }
+                Users?.WriteAudit(authedUser?.Username ?? "api", "restore_as_new", $"from={sourceId} file={rnFile} to={targetId}");
                 await SendJson(resp, new { ok = true });
                 return;
             }
@@ -1034,6 +1096,33 @@ public class WebApiService : IDisposable
 
             // ── Online players ───────────────────────────────────────────────────
 
+            // GET /api/servers/{id}/events?max=N — the server's history, newest first
+            if (req.HttpMethod == "GET" && np.Length == 4 && IsServerSub("events"))
+            {
+                var max = int.TryParse(req.QueryString["max"], out var m) ? Math.Clamp(m, 1, 2000) : 300;
+                var events = await Task.Run(() => ServerEventLog.Read(np[2], max));
+                await SendJson(resp, events);
+                return;
+            }
+
+            // GET /api/servers/{id}/tickrate — the game's own tick rate / server FPS (web API or log games), or null
+            if (req.HttpMethod == "GET" && np.Length == 4 && IsServerSub("tickrate"))
+            {
+                var server = GetServers?.Invoke().FirstOrDefault(s => s.Id == np[2]);
+                Games.TickRate? rate = null;
+                if (server != null && server.Status == ServerStatus.Running)
+                {
+                    try
+                    {
+                        if (GetTickRate != null) rate = await GetTickRate(server);
+                        else if (Games.GameRegistry.Get(server.GameId) is Games.ITickRateApiPlugin api) rate = await api.GetTickRateAsync(server);
+                    }
+                    catch { }
+                }
+                await SendJson(resp, rate is null ? new { } : rate);   // {} = no reading
+                return;
+            }
+
             // GET /api/servers/{id}/players
             if (req.HttpMethod == "GET" && np.Length == 4 && IsServerSub("players"))
             {
@@ -1128,7 +1217,7 @@ public class WebApiService : IDisposable
                 var action = parts.Length >= 4 ? parts[3] : string.Empty;
 
                 // Viewers may not start, stop, backup, or send commands
-                var writeActions = new[] { "start", "stop", "restart", "update", "cmd", "backup" };
+                var writeActions = new[] { "start", "stop", "restart", "update", "validate", "cmd", "backup" };
                 if (isViewer && Array.IndexOf(writeActions, action) >= 0)
                 {
                     resp.StatusCode = 403;
@@ -1142,6 +1231,9 @@ public class WebApiService : IDisposable
                     case "stop":    await (StopServer?.Invoke(id)  ?? Task.CompletedTask); break;
                     case "restart": await (RestartServer?.Invoke(id) ?? Task.CompletedTask); break;
                     case "update":  await (UpdateServer?.Invoke(id) ?? Task.CompletedTask); break;
+                    case "validate":
+                        Users?.WriteAudit(authedUser?.Username ?? "api", "validate", $"server={id}");
+                        await (ValidateServer?.Invoke(id) ?? Task.CompletedTask); break;
                     case "backup":  await (BackupServer?.Invoke(id) ?? Task.CompletedTask); break;
                     case "cmd":
                         using (var reader = new System.IO.StreamReader(req.InputStream))
@@ -1178,6 +1270,101 @@ public class WebApiService : IDisposable
         {
             try { resp.Close(); } catch { }
         }
+    }
+
+    private async Task<bool> RefuseIfBlockedAsync(HttpListenerResponse resp, string address, string username)
+    {
+        var wait = _loginGuard.BlockedFor(address, username);
+        if (wait == null) return false;
+        var minutes = Math.Max(1, (int)Math.Ceiling(wait.Value.TotalMinutes));
+        resp.StatusCode = 429;
+        resp.Headers["Retry-After"] = ((int)Math.Ceiling(wait.Value.TotalSeconds)).ToString();
+        await SendJson(resp, new { error = $"Too many failed sign-in attempts. Try again in {minutes} minute{(minutes == 1 ? "" : "s")}." });
+        return true;
+    }
+
+    // Two-factor sign-in for the signed-in dashboard user. Turning it on or off needs the password
+    // (and, to turn it off, a current code), so a copied token alone can't change it.
+    //   GET  /api/account/info          → { username, twoFactor }
+    //   POST /api/account/2fa/begin     { password }        → { secret, uri, qr } (data: URL of a PNG)
+    //   POST /api/account/2fa/enable    { code }            → { ok }
+    //   POST /api/account/2fa/disable   { password, code }  → { ok }
+    private async Task HandleAccountAsync(HttpListenerRequest req, HttpListenerResponse resp, string path, WgsUser? user)
+    {
+        if (Users == null || user == null)
+        {
+            resp.StatusCode = 400;
+            await SendJson(resp, new { error = "Sign in with a username and password to manage your account" });
+            return;
+        }
+        var address = LoginGuard.ClientAddress(req);
+
+        if (req.HttpMethod == "GET" && path == "/api/account/info")
+        {
+            await SendJson(resp, new { username = user.Username, twoFactor = user.TwoFactorEnabled });
+            return;
+        }
+        if (req.HttpMethod != "POST") { resp.StatusCode = 404; await SendJson(resp, new { error = "Not found" }); return; }
+
+        JsonDocument doc;
+        try { doc = await ParseBodyAsync(req); }
+        catch { resp.StatusCode = 400; await SendJson(resp, new { error = "Invalid request" }); return; }
+        using (doc)
+        {
+            var password = doc.RootElement.TryGetProperty("password", out var p) ? p.GetString() ?? "" : "";
+            var code     = doc.RootElement.TryGetProperty("code",     out var c) ? c.GetString() ?? "" : "";
+
+            if (path == "/api/account/2fa/begin")
+            {
+                if (await RefuseIfBlockedAsync(resp, address, user.Username)) return;
+                if (!Users.PasswordMatches(user.Username, password))
+                {
+                    _loginGuard.RecordFailure(address, user.Username);
+                    resp.StatusCode = 403; await SendJson(resp, new { error = "Wrong password" }); return;
+                }
+                var secret = Users.BeginTwoFactorSetup(user.Id);
+                var uri    = Totp.OtpAuthUri(user.Username, secret);
+                await SendJson(resp, new { secret = Totp.Pretty(secret), uri, qr = QrDataUrl(uri) });
+                return;
+            }
+            if (path == "/api/account/2fa/enable")
+            {
+                if (!Users.EnableTwoFactor(user.Id, code, user.Username))
+                {
+                    resp.StatusCode = 400;
+                    await SendJson(resp, new { error = "The code doesn't match. Check that the phone's clock is right and try the newest code." });
+                    return;
+                }
+                await SendJson(resp, new { ok = true });
+                return;
+            }
+            if (path == "/api/account/2fa/disable")
+            {
+                if (await RefuseIfBlockedAsync(resp, address, user.Username)) return;
+                var outcome = Users.Login(user.Username, password, code, address, out _, recordLogin: false);
+                if (outcome != LoginOutcome.Ok)
+                {
+                    _loginGuard.RecordFailure(address, user.Username);
+                    resp.StatusCode = 403;
+                    await SendJson(resp, new { error = outcome == LoginOutcome.BadCredentials ? "Wrong password" : "Wrong code" });
+                    return;
+                }
+                Users.DisableTwoFactor(user.Id, user.Username);
+                await SendJson(resp, new { ok = true });
+                return;
+            }
+        }
+        resp.StatusCode = 404;
+        await SendJson(resp, new { error = "Not found" });
+    }
+
+    /// <summary>A QR code of <paramref name="text"/> as a PNG data: URL (for authenticator apps to scan).</summary>
+    public static string QrDataUrl(string text)
+    {
+        using var gen  = new QRCoder.QRCodeGenerator();
+        using var data = gen.CreateQrCode(text, QRCoder.QRCodeGenerator.ECCLevel.M);
+        var png = new QRCoder.PngByteQRCode(data).GetGraphic(6);
+        return "data:image/png;base64," + Convert.ToBase64String(png);
     }
 
     private static async Task SendJson(HttpListenerResponse resp, object data)
@@ -1349,6 +1536,13 @@ body{font-family:'Segoe UI',system-ui,sans-serif;background:#0d1117;color:#e6edf
 .field input:focus{border-color:#58a6ff}
 .btn-full{width:100%;background:#238636;border:none;border-radius:6px;padding:10px;color:#fff;cursor:pointer;font-size:14px;font-weight:600}
 .btn-full:hover{background:#2ea043}
+.ovl{position:fixed;inset:0;background:rgba(1,4,9,.75);display:flex;align-items:center;justify-content:center;z-index:60}
+.ovl .auth-card{max-width:92vw}
+.acct-qr{display:block;margin:10px auto;width:200px;height:200px;image-rendering:pixelated;background:#fff;border-radius:6px}
+.acct-key{font-family:Consolas,monospace;font-size:13px;text-align:center;word-break:break-all;color:#e6edf3;margin-bottom:12px}
+.acct-note{font-size:12px;color:#8b949e;margin-bottom:12px;line-height:1.5}
+.btn-sec{width:100%;background:#21262d;border:1px solid #30363d;border-radius:6px;padding:9px;color:#e6edf3;cursor:pointer;font-size:13px;margin-top:8px}
+.btn-sec:hover{background:#30363d}
 /* Main layout */
 .main{padding:20px 24px;max-width:1440px;margin:0 auto}
 /* System bar */
@@ -1467,6 +1661,7 @@ body{font-family:'Segoe UI',system-ui,sans-serif;background:#0d1117;color:#e6edf
   <div class="hdr-right">
     <span id="refreshTxt"></span>
     <span class="badge" id="conBadge">Connecting…</span>
+    <a href="#" id="acctLink" onclick="openAccount();return false" style="font-size:11px;color:#8b949e;margin-left:10px">Account</a>
     <a href="#" onclick="logout();return false" style="font-size:11px;color:#8b949e;margin-left:10px">Log out</a>
   </div>
 </div>
@@ -1482,6 +1677,10 @@ body{font-family:'Segoe UI',system-ui,sans-serif;background:#0d1117;color:#e6edf
     </div>
     <div class="field"><label>Password</label>
       <input type="password" id="passInp" placeholder="Password" autocomplete="current-password"
+             onkeydown="if(event.key==='Enter')login()">
+    </div>
+    <div class="field" id="codeWrap" style="display:none"><label>Code from your authenticator app</label>
+      <input type="text" id="codeInp" placeholder="123456" inputmode="numeric" autocomplete="one-time-code" maxlength="7"
              onkeydown="if(event.key==='Enter')login()">
     </div>
     <button class="btn-full" onclick="login()">Log in</button>
@@ -1533,6 +1732,16 @@ body{font-family:'Segoe UI',system-ui,sans-serif;background:#0d1117;color:#e6edf
 
 <div class="toast" id="toast"></div>
 
+<!-- Account: two-factor sign-in -->
+<div id="acctOvl" class="ovl" style="display:none" onclick="if(event.target===this)closeAccount()">
+  <div class="auth-card">
+    <h2>Account <span id="acctUser" style="color:#8b949e;font-weight:400"></span></h2>
+    <div id="acctErr" style="display:none;color:#f85149;font-size:12px;margin-bottom:8px"></div>
+    <div id="acctBody"></div>
+    <button class="btn-sec" onclick="closeAccount()">Close</button>
+  </div>
+</div>
+
 <script>
 let TOKEN='', refreshIv=null, logOffsets={}, logOpen={};
 
@@ -1552,15 +1761,83 @@ async function login(){
   errEl.style.display='none';
   const username=(document.getElementById('userInp').value||'').trim();
   const password=document.getElementById('passInp').value||'';
+  const code=(document.getElementById('codeInp').value||'').trim();
   if(!username||!password)return;
   try{
     const r=await fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({username,password})});
-    if(!r.ok){errEl.textContent='Invalid username or password';errEl.style.display='';return;}
-    const data=await r.json();
+      body:JSON.stringify({username,password,code})});
+    let data={};try{data=await r.json();}catch(e){}
+    if(!r.ok){
+      if(data.needCode){
+        document.getElementById('codeWrap').style.display='';
+        const ci=document.getElementById('codeInp');
+        if(code){ci.value='';errEl.textContent=data.error||'Wrong code';errEl.style.display='';}
+        ci.focus();
+        return;
+      }
+      errEl.textContent=data.error||'Invalid username or password';errEl.style.display='';return;
+    }
     localStorage.setItem('wgs_token',data.token);
     location.reload(); // guarantees no stale cards from a previous session's user/permissions
   }catch(e){errEl.textContent='Could not reach the server';errEl.style.display='';}
+}
+
+// ── Account (two-factor sign-in) ───────────────────────────────────────────
+function acctErr(msg){const e=document.getElementById('acctErr');e.textContent=msg||'';e.style.display=msg?'':'none';}
+async function acctPost(path,body){
+  const r=await fetch('/api/account/'+path,{method:'POST',
+    headers:{'Authorization':'Bearer '+TOKEN,'Content-Type':'application/json'},body:JSON.stringify(body)});
+  let d={};try{d=await r.json();}catch(e){}
+  if(!r.ok)throw new Error(d.error||('Error '+r.status));
+  return d;
+}
+async function openAccount(){
+  acctErr('');
+  document.getElementById('acctOvl').style.display='';
+  const body=document.getElementById('acctBody');
+  body.innerHTML='<div class="acct-note">Loading…</div>';
+  let info;
+  try{info=await api('account/info');}
+  catch(e){body.innerHTML='<div class="acct-note">Two-factor sign-in is set per user account. You are connected with an access token, which has no account to change.</div>';return;}
+  document.getElementById('acctUser').textContent='· '+info.username;
+  if(info.twoFactor){
+    body.innerHTML='<div class="acct-note">Two-factor sign-in is <b style="color:#3fb950">on</b>. Signing in asks for a code from your authenticator app.</div>'
+      +'<div class="field"><label>Password</label><input type="password" id="acPw" autocomplete="current-password"></div>'
+      +'<div class="field"><label>Current code</label><input type="text" id="acCode" inputmode="numeric" autocomplete="one-time-code" maxlength="7"></div>'
+      +'<button class="btn-full" style="background:#da3633" onclick="disable2fa()">Turn off two-factor sign-in</button>';
+  }else{
+    body.innerHTML='<div class="acct-note">Two-factor sign-in is <b>off</b>. Turn it on and signing in also asks for a 6-digit code from an authenticator app on your phone (Google Authenticator, Microsoft Authenticator, 2FAS, Authy …).</div>'
+      +'<div class="field"><label>Password</label><input type="password" id="acPw" autocomplete="current-password" onkeydown="if(event.key===\'Enter\')begin2fa()"></div>'
+      +'<button class="btn-full" onclick="begin2fa()">Set up two-factor sign-in</button>';
+  }
+}
+function closeAccount(){document.getElementById('acctOvl').style.display='none';}
+async function begin2fa(){
+  acctErr('');
+  try{
+    const d=await acctPost('2fa/begin',{password:document.getElementById('acPw').value||''});
+    document.getElementById('acctBody').innerHTML=
+      '<div class="acct-note">1. Scan this with your authenticator app, or enter the key by hand.</div>'
+      +'<img class="acct-qr" alt="QR code" src="'+esc(d.qr)+'">'
+      +'<div class="acct-key">'+esc(d.secret)+'</div>'
+      +'<div class="acct-note">2. Type the 6-digit code the app shows.</div>'
+      +'<div class="field"><input type="text" id="acCode" inputmode="numeric" autocomplete="one-time-code" maxlength="7" placeholder="123456" onkeydown="if(event.key===\'Enter\')enable2fa()"></div>'
+      +'<button class="btn-full" onclick="enable2fa()">Turn on</button>'
+      +'<div class="acct-note" style="margin-top:10px">If you lose the phone, an admin can turn two-factor sign-in off for you in WGS → Settings → Users.</div>';
+    document.getElementById('acCode').focus();
+  }catch(e){acctErr(e.message);}
+}
+async function enable2fa(){
+  acctErr('');
+  try{await acctPost('2fa/enable',{code:document.getElementById('acCode').value||''});toast('Two-factor sign-in is on');openAccount();}
+  catch(e){acctErr(e.message);}
+}
+async function disable2fa(){
+  acctErr('');
+  try{
+    await acctPost('2fa/disable',{password:document.getElementById('acPw').value||'',code:document.getElementById('acCode').value||''});
+    toast('Two-factor sign-in is off');openAccount();
+  }catch(e){acctErr(e.message);}
 }
 function logout(){
   TOKEN='';
@@ -1569,6 +1846,9 @@ function logout(){
   if(refreshIv){clearInterval(refreshIv);refreshIv=null;}
   document.getElementById('userInp').value='';
   document.getElementById('passInp').value='';
+  document.getElementById('codeInp').value='';
+  document.getElementById('codeWrap').style.display='none';
+  closeAccount();
   document.getElementById('appWrap').style.display='none';
   document.getElementById('authWrap').style.display='';
 }
@@ -1608,6 +1888,9 @@ async function loadAll(){
     document.getElementById('refreshTxt').textContent='Updated '+new Date().toLocaleTimeString('en');
     if(!refreshIv)refreshIv=setInterval(loadAll,5000);
   }catch(e){
+    // A token that no longer works (new token made in WGS, user disabled or deleted): go back to
+    // the sign-in page instead of polling with it every 5 seconds.
+    if(e===401&&TOKEN){logout();return;}
     document.getElementById('conBadge').textContent='No connection';
     document.getElementById('conBadge').className='badge err';
   }
@@ -1699,6 +1982,7 @@ function upsertCard(s){
   <div class="srv-stats">
     <div class="stat"><span id="pl_${s.Id}">${s.CurrentPlayers}/${s.MaxPlayers}</span>Players</div>
     <div class="stat"><span>${s.ServerPort}</span>Port</div>
+    <div class="stat" id="tkst_${s.Id}" style="display:none"><span id="tk_${s.Id}"></span>Tick</div>
   </div>
   <svg class="spark" id="spark_${s.Id}" viewBox="0 0 100 28" preserveAspectRatio="none"></svg>
   <div class="players-row" id="plrow_${s.Id}"></div>
@@ -1754,8 +2038,10 @@ function upsertCard(s){
   const pltogEl=document.getElementById('pltog_'+s.Id);
   if(pltogEl)pltogEl.style.display=isRun?'block':'none';
   if(!isRun){const pp=document.getElementById('plpanel_'+s.Id);if(pp)pp.classList.remove('open');}
-  if(isRun){fetchDetail(s.Id);fetchPerf(s.Id);}
+  if(isRun){fetchDetail(s.Id);fetchPerf(s.Id);fetchTick(s.Id);}
   else{
+    const tk=document.getElementById('tkst_'+s.Id);if(tk)tk.style.display='none';
+    delete _tickAt[s.Id];
     const sp=document.getElementById('spark_'+s.Id);if(sp)sp.style.display='none';
     // Load notes for stopped servers once
     if(_serverNotes[s.Id]==null&&s.Notes!=null){
@@ -1765,6 +2051,24 @@ function upsertCard(s){
     }
   }
   if(isNew&&logOpen[s.Id])openLog(s.Id);
+}
+
+// ── Tick rate (games with a web API or a stats line in their log) — every 30 s, not every refresh ──
+const _tickAt={};
+async function fetchTick(id){
+  const now=Date.now();
+  if(_tickAt[id]&&now-_tickAt[id]<30000)return;
+  _tickAt[id]=now;
+  try{
+    const r=await api('servers/'+id+'/tickrate');
+    const box=document.getElementById('tkst_'+id),el=document.getElementById('tk_'+id);
+    if(!box||!el)return;
+    if(!r||r.Value==null||r.Value<=0){box.style.display='none';return;}
+    el.textContent=r.Text;
+    el.style.color=r.Health==='ok'?'#3fb950':r.Health==='low'?'#d29922':r.Health==='bad'?'#f85149':'';
+    box.title='How fast the server simulates the game'+(r.Target?' (target '+r.Target+')':'')+(r.Detail?' - '+r.Detail:'');
+    box.style.display='flex';
+  }catch(e){}
 }
 
 // ── Server detail (uptime + players) ─────────────────────────────────────

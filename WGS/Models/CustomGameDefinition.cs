@@ -14,4 +14,14 @@ public class CustomGameDefinition
     public int    DefaultMaxPlayers { get; set; } = 16;
     public bool   RequiresSteamLogin { get; set; }
     public bool   HasRcon           { get; set; }
+
+    /// <summary>Start arguments with {port} {queryport} {maxplayers} {name} {ip} {dir} filled in per server.
+    /// Empty = the original "-port {port} -maxplayers {maxplayers}".</summary>
+    public string StartArguments    { get; set; } = string.Empty;
+    /// <summary>Console command that saves and stops the server; empty = none.</summary>
+    public string StopCommand       { get; set; } = string.Empty;
+    /// <summary>The server saves and exits on Ctrl+C.</summary>
+    public bool   UseCtrlCStop      { get; set; }
+    /// <summary>The WindowsGSM plugin this game was converted from, if any.</summary>
+    public string ImportedFrom      { get; set; } = string.Empty;
 }

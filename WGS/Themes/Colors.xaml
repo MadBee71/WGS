@@ -6,6 +6,7 @@
     <Color x:Key="BgSurfaceColor">#161B22</Color>
     <Color x:Key="BgSurface2Color">#21262D</Color>
     <Color x:Key="BgSurface3Color">#2D333B</Color>
+    <Color x:Key="BgDialogColor">#1C2128</Color>
 
     <!-- Accent colors -->
     <Color x:Key="AccentBlueColor">#58A6FF</Color>
@@ -16,18 +17,23 @@
 
     <!-- Text -->
     <Color x:Key="TextPrimaryColor">#E6EDF3</Color>
+    <Color x:Key="TextBodyColor">#C9D1D9</Color>
     <Color x:Key="TextSecondaryColor">#8B949E</Color>
+    <Color x:Key="TextDimColor">#6E7681</Color>
     <Color x:Key="TextMutedColor">#484F58</Color>
 
     <!-- Border -->
     <Color x:Key="BorderColor">#30363D</Color>
     <Color x:Key="BorderActiveColor">#58A6FF</Color>
+    <!-- Selected item tint: the accent at 20 % opacity (#AARRGGBB) -->
+    <Color x:Key="AccentSoftColor">#3358A6FF</Color>
 
     <!-- Brushes -->
     <SolidColorBrush x:Key="BgDeepBrush"     Color="{StaticResource BgDeepColor}"/>
     <SolidColorBrush x:Key="BgSurfaceBrush"  Color="{StaticResource BgSurfaceColor}"/>
     <SolidColorBrush x:Key="BgSurface2Brush" Color="{StaticResource BgSurface2Color}"/>
     <SolidColorBrush x:Key="BgSurface3Brush" Color="{StaticResource BgSurface3Color}"/>
+    <SolidColorBrush x:Key="BgDialogBrush"   Color="{StaticResource BgDialogColor}"/>
 
     <SolidColorBrush x:Key="AccentBlueBrush"   Color="{StaticResource AccentBlueColor}"/>
     <SolidColorBrush x:Key="AccentGreenBrush"  Color="{StaticResource AccentGreenColor}"/>
@@ -37,8 +43,11 @@
     <SolidColorBrush x:Key="TextPrimaryBrush"   Color="{StaticResource TextPrimaryColor}"/>
     <SolidColorBrush x:Key="TextSecondaryBrush" Color="{StaticResource TextSecondaryColor}"/>
     <SolidColorBrush x:Key="TextMutedBrush"     Color="{StaticResource TextMutedColor}"/>
+    <SolidColorBrush x:Key="TextBodyBrush"      Color="{StaticResource TextBodyColor}"/>
+    <SolidColorBrush x:Key="TextDimBrush"       Color="{StaticResource TextDimColor}"/>
     <SolidColorBrush x:Key="BorderBrush"        Color="{StaticResource BorderColor}"/>
     <SolidColorBrush x:Key="BorderActiveBrush"  Color="{StaticResource BorderActiveColor}"/>
+    <SolidColorBrush x:Key="AccentSoftBrush"    Color="{StaticResource AccentSoftColor}"/>
     <SolidColorBrush x:Key="TransparentBrush"   Color="Transparent"/>
 
 </ResourceDictionary>

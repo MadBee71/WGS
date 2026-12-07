@@ -41,6 +41,34 @@
                         <TextBlock Text="Uptime: " FontSize="12" Foreground="{StaticResource TextMutedBrush}"/>
                         <TextBlock Text="{Binding UptimeText}" FontSize="12" Foreground="{StaticResource TextSecondaryBrush}"
                                    FontFamily="Consolas"/>
+                        <TextBlock Text="   PID: " FontSize="12" Foreground="{StaticResource TextMutedBrush}"
+                                   ToolTip="Windows process ID of the game server: find it in Task Manager → Details, Resource Monitor or a firewall log"/>
+                        <TextBox Text="{Binding PidText, Mode=OneWay}" FontSize="12" FontFamily="Consolas" IsReadOnly="True"
+                                 BorderThickness="0" Background="Transparent" Padding="0" VerticalAlignment="Center"
+                                 Foreground="{StaticResource TextSecondaryBrush}" IsReadOnlyCaretVisible="True"
+                                 ToolTip="Windows process ID of the game server: find it in Task Manager → Details, Resource Monitor or a firewall log"/>
+                        <StackPanel Orientation="Horizontal" ToolTip="{Binding TickRateTip}"
+                                    Visibility="{Binding HasTickRate, Converter={StaticResource BoolToVis}}">
+                            <TextBlock Text="   Tick: " FontSize="12" Foreground="{StaticResource TextMutedBrush}"/>
+                            <TextBlock Text="{Binding TickRateText}" FontSize="12" FontFamily="Consolas">
+                                <TextBlock.Style>
+                                    <Style TargetType="TextBlock">
+                                        <Setter Property="Foreground" Value="{StaticResource TextSecondaryBrush}"/>
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding TickRateHealth}" Value="ok">
+                                                <Setter Property="Foreground" Value="{StaticResource AccentGreenBrush}"/>
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding TickRateHealth}" Value="low">
+                                                <Setter Property="Foreground" Value="{StaticResource AccentYellowBrush}"/>
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding TickRateHealth}" Value="bad">
+                                                <Setter Property="Foreground" Value="{StaticResource AccentRedBrush}"/>
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
+                        </StackPanel>
                     </StackPanel>
                 </StackPanel>
                 <!-- Action buttons row -->
@@ -58,6 +86,10 @@
                             Command="{Binding RestartCommand}" IsEnabled="{Binding CanStop}" ToolTip="Restart"/>
                     <Button Content="{Binding Loc.BtnInstall}" Style="{StaticResource GhostButton}" Margin="0,0,4,0"
                             Command="{Binding InstallCommand}" IsEnabled="{Binding IsInstalling, Converter={StaticResource InvBool}}"/>
+                    <Button Content="✔ Validate" Style="{StaticResource GhostButton}" Margin="0,0,4,0" Padding="8,4"
+                            Command="{Binding ValidateCommand}" IsEnabled="{Binding IsInstalling, Converter={StaticResource InvBool}}"
+                            Visibility="{Binding CanValidate, Converter={StaticResource BoolToVis}}"
+                            ToolTip="Check every game file against Steam and download missing or damaged ones (when the server won't start after an update)"/>
                     <Button Content="📁" Style="{StaticResource GhostButton}" Margin="0,0,4,0" Width="36" Padding="0"
                             Command="{Binding OpenInstallFolderCommand}" ToolTip="Open install folder"/>
                     <Button Content="🎮" Style="{StaticResource GhostButton}" Margin="0,0,4,0" Width="36" Padding="0"
@@ -529,8 +561,8 @@
                                     <ComboBox Grid.Column="0" ItemsSource="{Binding AvailablePresets}"
                                               SelectedItem="{Binding SelectedPreset}"
                                               DisplayMemberPath="Name"
-                                              Background="#161B22" Foreground="#E6EDF3"
-                                              BorderBrush="#30363D" Padding="10,6"/>
+                                              Background="{StaticResource BgSurfaceBrush}" Foreground="{StaticResource TextPrimaryBrush}"
+                                              BorderBrush="{StaticResource BorderBrush}" Padding="10,6"/>
                                     <Button Grid.Column="1" Content="Apply Preset" Style="{StaticResource PrimaryButton}"
                                             Margin="8,0,0,0" Command="{Binding ApplyPresetCommand}"/>
                                 </Grid>
@@ -604,11 +636,11 @@
                                           ToolTip="Stops the server automatically after all players have left and the idle timeout has elapsed. Works with or without Wake on demand. Only acts when WGS can read the server's player count."/>
                                 <StackPanel Orientation="Horizontal" Margin="16,0,0,8"
                                             Visibility="{Binding ShutDownWhenEmpty, Converter={StaticResource BoolToVis}}">
-                                    <TextBlock Text="Idle timeout:" VerticalAlignment="Center" Foreground="#8B949E" FontSize="12" Margin="0,0,8,0"/>
+                                    <TextBlock Text="Idle timeout:" VerticalAlignment="Center" Foreground="{StaticResource TextSecondaryBrush}" FontSize="12" Margin="0,0,8,0"/>
                                     <TextBox Text="{Binding Server.ShutDownIdleMinutes, UpdateSourceTrigger=PropertyChanged}"
                                              Style="{StaticResource DarkTextBox}" Width="60" FontSize="12" TextAlignment="Center"
                                              ToolTip="Minutes with zero players before the server is stopped"/>
-                                    <TextBlock Text="min" VerticalAlignment="Center" Foreground="#8B949E" FontSize="12" Margin="4,0,0,0"/>
+                                    <TextBlock Text="min" VerticalAlignment="Center" Foreground="{StaticResource TextSecondaryBrush}" FontSize="12" Margin="4,0,0,0"/>
                                 </StackPanel>
 
                                 <!-- Update on Start -->
@@ -651,7 +683,7 @@
                                          Margin="0,0,0,4"
                                          xml:space="preserve"
                                          ToolTip="Leave empty to use the game default. Directories, single files, and wildcards all work. Example: savegame;config.json;configs\*.cfg"/>
-                                <TextBlock Foreground="#8B949E" FontSize="11" Margin="0,0,0,12" TextWrapping="Wrap"
+                                <TextBlock Foreground="{StaticResource TextSecondaryBrush}" FontSize="11" Margin="0,0,0,12" TextWrapping="Wrap"
                                            Text="Leave empty to use the game default (e.g. for Enshrouded: savegame). Each entry can be a directory (backed up fully), a single file, or a wildcard like *.json — separate multiple entries with ;"/>
 
                                 <!-- Discord Alerts -->
@@ -661,14 +693,14 @@
                                 <TextBox Text="{Binding Server.DiscordWebhookUrl, UpdateSourceTrigger=PropertyChanged}"
                                          Style="{StaticResource DarkTextBox}" Margin="0,0,0,4"
                                          ToolTip="If set, alerts for this server go to this channel instead of the global webhook."/>
-                                <TextBlock Foreground="#8B949E" FontSize="11" Margin="0,0,0,12"
+                                <TextBlock Foreground="{StaticResource TextSecondaryBrush}" FontSize="11" Margin="0,0,0,12"
                                            Text="Leave empty to use the global webhook from Settings → Notifications"/>
 
                                 <TextBlock Text="Status board channel ID (optional)" Style="{StaticResource FieldLabel}"/>
                                 <TextBox Text="{Binding Server.DiscordStatusChannelId, UpdateSourceTrigger=PropertyChanged}"
                                          Style="{StaticResource DarkTextBox}" Margin="0,0,0,4"
                                          ToolTip="If set, this server gets its own live status board in this channel instead of sharing the bot's combined status board."/>
-                                <TextBlock Foreground="#8B949E" FontSize="11" Margin="0,0,0,12"
+                                <TextBlock Foreground="{StaticResource TextSecondaryBrush}" FontSize="11" Margin="0,0,0,12"
                                            Text="Leave empty to share the combined board from Settings → Discord Bot"/>
 
                                 <CheckBox IsChecked="{Binding Server.DiscordAdminControls}" Style="{StaticResource DarkCheckBox}"
@@ -1041,6 +1073,10 @@
                                                         CommandParameter="{Binding}"/>
                                                 <Button Content="↩ Restore" Style="{StaticResource GhostButton}" Margin="0,0,8,0"
                                                         Command="{Binding DataContext.RestoreBackupCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                        CommandParameter="{Binding}"/>
+                                                <Button Content="＋ As new server" Style="{StaticResource GhostButton}" Margin="0,0,8,0"
+                                                        ToolTip="Make a new server from this backup (same settings, its own ports and folder). The original server is not changed."
+                                                        Command="{Binding DataContext.RestoreBackupAsNewServerCommand, RelativeSource={RelativeSource AncestorType=Window}}"
                                                         CommandParameter="{Binding}"/>
                                                 <Button Content="✕" Style="{StaticResource DangerButton}" Width="32" Padding="0"
                                                         Command="{Binding DataContext.DeleteBackupCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
@@ -1969,9 +2005,9 @@
                                 <oxys:TrackerControl Position="{Binding Position}"
                                                       LineExtents="{Binding PlotModel.PlotArea}">
                                     <oxys:TrackerControl.Content>
-                                        <Border Background="#1c2128" BorderBrush="#30363d"
+                                        <Border Background="{StaticResource BgDialogBrush}" BorderBrush="{StaticResource BorderBrush}"
                                                 BorderThickness="1" CornerRadius="4" Padding="6">
-                                            <TextBlock Text="{Binding}" Foreground="#e6edf3" FontSize="12"/>
+                                            <TextBlock Text="{Binding}" Foreground="{StaticResource TextPrimaryBrush}" FontSize="12"/>
                                         </Border>
                                     </oxys:TrackerControl.Content>
                                 </oxys:TrackerControl>
@@ -2254,7 +2290,8 @@
                             <!-- Tiedostolista -->
                             <ListView ItemsSource="{Binding FileBrowser.Items}"
                                       SelectedItem="{Binding FileBrowser.SelectedItem}"
-                                      Background="{StaticResource BgDeepBrush}" BorderThickness="0">
+                                      Background="{StaticResource BgDeepBrush}" BorderThickness="0"
+                                      Foreground="{StaticResource TextPrimaryBrush}">
                                 <ListView.View>
                                     <GridView>
                                         <GridViewColumn Header="Name" Width="260">
@@ -2262,7 +2299,8 @@
                                                 <DataTemplate>
                                                     <StackPanel Orientation="Horizontal">
                                                         <TextBlock Text="{Binding Icon}" Margin="0,0,6,0"/>
-                                                        <TextBlock Text="{Binding Name}" FontSize="12"/>
+                                                        <TextBlock Text="{Binding Name}" FontSize="12"
+                                                                   Foreground="{StaticResource TextPrimaryBrush}"/>
                                                     </StackPanel>
                                                 </DataTemplate>
                                             </GridViewColumn.CellTemplate>
@@ -2367,26 +2405,56 @@
             </TabItem>
 
             <!-- ── ACTION LOG ── -->
-            <TabItem Header="Action Log">
-                <Grid Background="{StaticResource BgDeepBrush}">
+            <!-- Server history (ServerEventLog): kept for 30 days, says who or what did each thing -->
+            <TabItem x:Name="HistoryTab" Header="Action Log">
+                <Grid Background="{StaticResource BgDeepBrush}" Loaded="HistoryGrid_Loaded">
                     <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
                         <RowDefinition Height="*"/>
                     </Grid.RowDefinitions>
-                    <ListBox ItemsSource="{Binding ActionLog}"
-                             Background="Transparent" BorderThickness="0"
-                             Foreground="{StaticResource TextPrimaryBrush}"
-                             FontFamily="Consolas" FontSize="12"
-                             ScrollViewer.HorizontalScrollBarVisibility="Disabled"
-                             VirtualizingPanel.IsVirtualizing="True">
-                        <ListBox.ItemContainerStyle>
-                            <Style TargetType="ListBoxItem">
-                                <Setter Property="Padding" Value="12,3"/>
-                                <Setter Property="Background" Value="Transparent"/>
-                                <Setter Property="BorderThickness" Value="0"/>
-                                <Setter Property="Foreground" Value="{StaticResource TextSecondaryBrush}"/>
+                    <Border Grid.Row="0" Background="{StaticResource BgSurfaceBrush}"
+                            BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,0,0,1" Padding="24,12">
+                        <StackPanel Orientation="Horizontal">
+                            <Button Content="⟳ Refresh" Style="{StaticResource GhostButton}"
+                                    Command="{Binding LoadHistoryCommand}" Margin="0,0,12,0"/>
+                            <TextBlock Text="{Binding HistoryStatus}" VerticalAlignment="Center" TextWrapping="Wrap"
+                                       Foreground="{StaticResource TextSecondaryBrush}" FontSize="12"/>
+                        </StackPanel>
+                    </Border>
+                    <ListView Grid.Row="1" ItemsSource="{Binding History}"
+                              Background="{StaticResource BgDeepBrush}" BorderThickness="0"
+                              Foreground="{StaticResource TextPrimaryBrush}" FontSize="12"
+                              VirtualizingPanel.IsVirtualizing="True">
+                        <ListView.Resources>
+                            <Style TargetType="ListViewItem">
+                                <Setter Property="Foreground" Value="{StaticResource TextPrimaryBrush}"/>
+                                <Setter Property="Padding" Value="2,3"/>
+                                <Setter Property="Template">
+                                    <Setter.Value>
+                                        <ControlTemplate TargetType="ListViewItem">
+                                            <Border x:Name="Bd" Background="Transparent" Padding="{TemplateBinding Padding}"
+                                                    BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,0,0,1">
+                                                <GridViewRowPresenter/>
+                                            </Border>
+                                            <ControlTemplate.Triggers>
+                                                <Trigger Property="IsMouseOver" Value="True">
+                                                    <Setter TargetName="Bd" Property="Background" Value="{StaticResource BgSurfaceBrush}"/>
+                                                </Trigger>
+                                            </ControlTemplate.Triggers>
+                                        </ControlTemplate>
+                                    </Setter.Value>
+                                </Setter>
                             </Style>
-                        </ListBox.ItemContainerStyle>
-                    </ListBox>
+                        </ListView.Resources>
+                        <ListView.View>
+                            <GridView>
+                                <GridViewColumn Header="Time" Width="140" DisplayMemberBinding="{Binding TimeText}"/>
+                                <GridViewColumn Header="Event" Width="150" DisplayMemberBinding="{Binding Event}"/>
+                                <GridViewColumn Header="By" Width="210" DisplayMemberBinding="{Binding By}"/>
+                                <GridViewColumn Header="Details" Width="420" DisplayMemberBinding="{Binding Detail}"/>
+                            </GridView>
+                        </ListView.View>
+                    </ListView>
                 </Grid>
             </TabItem>
 

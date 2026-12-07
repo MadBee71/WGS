@@ -30,9 +30,9 @@
                     <DataTemplate>
                         <StackPanel Orientation="Horizontal" Margin="0,2">
                             <TextBlock Text="{Binding GameName}" FontWeight="SemiBold"
-                                       Foreground="#E6EDF3" MinWidth="160"/>
-                            <Border Background="#21262D" CornerRadius="3" Padding="6,2" Margin="8,0,0,0">
-                                <TextBlock Text="{Binding Category}" Foreground="#58A6FF" FontSize="11"/>
+                                       Foreground="{StaticResource TextPrimaryBrush}" MinWidth="160"/>
+                            <Border Background="{StaticResource BgSurface2Brush}" CornerRadius="3" Padding="6,2" Margin="8,0,0,0">
+                                <TextBlock Text="{Binding Category}" Foreground="{StaticResource AccentBlueBrush}" FontSize="11"/>
                             </Border>
                         </StackPanel>
                     </DataTemplate>

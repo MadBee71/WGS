@@ -120,7 +120,7 @@ public class BackupService
         var timestamp = DateTime.Now.ToString("yyyyMMdd_HHmmss");
         var outDir    = Path.Combine(BackupRoot, server.Id);
         Directory.CreateDirectory(outDir);
-        var zipPath = Path.Combine(outDir, $"{safeName}_{timestamp}.zip");
+        var zipBase = $"{safeName}_{timestamp}";
 
         // Snapshot current file state for every resolved backup entry (directories, single
         // files, and wildcard patterns are all supported — see ResolveBackupFiles).
@@ -193,11 +193,22 @@ public class BackupService
                      .Select(kv => kv.Key).ToList();
         var deleted = makeFull ? [] : prevFiles.Keys.Where(k => !current.ContainsKey(k)).ToList();
 
+        // Reserve a name of our own: two backups in the same second (a schedule and a manual one, Backup All)
+        // used to pick the same name - the second failed and its clean-up then deleted the first one's zip.
+        string zipPath = "";
+        FileStream? zipFile = null;
+        for (int n = 1; zipFile == null; n++)
+        {
+            zipPath = Path.Combine(outDir, n == 1 ? zipBase + ".zip" : $"{zipBase}_{n}.zip");
+            try { zipFile = new FileStream(zipPath, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None); }
+            catch (IOException) when (n < 100 && File.Exists(zipPath)) { }
+        }
+
         try
         {
             await Task.Run(() =>
             {
-                using var zip = ZipFile.Open(zipPath, ZipArchiveMode.Create);
+                using var zip = new ZipArchive(zipFile, ZipArchiveMode.Create);
                 foreach (var rel in toInclude)
                 {
                     var full = ToFullPath(server, rel);
@@ -216,7 +227,8 @@ public class BackupService
         }
         catch
         {
-            try { File.Delete(zipPath); } catch { }
+            zipFile.Dispose();
+            try { File.Delete(zipPath); } catch { }   // only ever our own, just-created file
             throw;
         }
 
@@ -235,6 +247,8 @@ public class BackupService
         };
 
         ApplyRetentionPolicy(server, server.BackupRetention);
+        ServerEventLog.Write(server, "Backup created",
+            $"{Path.GetFileName(zipPath)} ({entry.SizeText}{(entry.IsIncremental ? ", incremental" : "")})");
         return entry;
     }
 
@@ -344,9 +358,72 @@ public class BackupService
         return candidates.Where(c => !protected_.Contains(c.FilePath)).ToList();
     }
 
-    public async Task RestoreBackupAsync(GameServer server, string zipPath)
+    public Task RestoreBackupAsync(GameServer server, string zipPath) => RestoreAsync(server, zipPath, server);
+
+    /// <summary>
+    /// Restores a backup of <paramref name="source"/> into the folder of another server (<paramref name="target"/>,
+    /// a new server made from the backup). Refused when the backup holds files outside the server folder
+    /// (AppData, Documents, the shared Project Zomboid folder ...): those places are shared by every server of the
+    /// game on this PC, so restoring them would overwrite the original server's saves.
+    /// </summary>
+    public Task RestoreBackupToAsync(GameServer source, string zipPath, GameServer target)
     {
-        var all = GetBackupsForServer(server).ToDictionary(b => b.FilePath);
+        var shared = SharedLocationEntries(source, zipPath);
+        if (shared.Count > 0)
+            throw new InvalidOperationException(SharedLocationMessage);
+        return RestoreAsync(source, zipPath, target);
+    }
+
+    public const string SharedLocationMessage =
+        "This game keeps its saves outside the server folder (in Windows' AppData or Documents), in a place every server of "
+        + "this game on this PC shares. Restoring the backup as a separate server would overwrite the original server's saves, "
+        + "so it can only be restored onto the original server.";
+
+    /// <summary>Entries of the backup (and the backups it builds on) that restore outside the server folder.</summary>
+    public List<string> SharedLocationEntries(GameServer source, string zipPath) =>
+        ChainEntries(source, zipPath).Where(e => IsAppDataEntry(e) || IsLocalAppDataEntry(e) || IsLocalLowEntry(e)
+                                                 || IsDocumentsEntry(e) || IsPzDataEntry(e)).ToList();
+
+    /// <summary>True when the backup (with the backups it builds on) contains <paramref name="relativePath"/> of the
+    /// server folder — used to tell a whole-folder backup (a working server by itself) from a saves-only one.</summary>
+    public bool BackupContainsFile(GameServer source, string zipPath, string relativePath)
+    {
+        var want = relativePath.Replace(Path.DirectorySeparatorChar, '/').TrimStart('/');
+        return ChainEntries(source, zipPath).Any(e => e.Replace(Path.DirectorySeparatorChar, '/').Equals(want, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private List<string> ChainEntries(GameServer source, string zipPath)
+    {
+        var names = new List<string>();
+        foreach (var part in Chain(source, zipPath))
+        {
+            using var zip = ZipFile.OpenRead(part.FilePath);
+            names.AddRange(zip.Entries.Select(e => e.FullName));
+        }
+        return names;
+    }
+
+    // The backup and, when it is incremental, the ones it builds on — oldest (the full one) first.
+    private List<BackupEntry> Chain(GameServer owner, string zipPath)
+    {
+        var all = GetBackupsForServer(owner).ToDictionary(b => b.FilePath);
+        if (!all.TryGetValue(zipPath, out var target))
+            target = new BackupEntry { FilePath = zipPath, IsIncremental = false };
+        var chain = new List<BackupEntry> { target };
+        var cursor = target;
+        while (cursor.IsIncremental && !string.IsNullOrEmpty(cursor.BaseFilePath) && all.TryGetValue(cursor.BaseFilePath, out var baseEntry))
+        {
+            chain.Add(baseEntry);
+            cursor = baseEntry;
+        }
+        chain.Reverse();
+        return chain;
+    }
+
+    // owner = the server the backup belongs to (its backup folder holds the chain); server = where it is restored.
+    private async Task RestoreAsync(GameServer owner, string zipPath, GameServer server)
+    {
+        var all = GetBackupsForServer(owner).ToDictionary(b => b.FilePath);
         if (!all.TryGetValue(zipPath, out var target))
             target = new BackupEntry { FilePath = zipPath, IsIncremental = false };
 
@@ -429,6 +506,9 @@ public class BackupService
                 throw new IOException($"Restore failed: {ex.Message} The world as it was before the restore is in {pzAside}", ex);
             }
         });
+        ServerEventLog.Write(server, "Backup restored", ReferenceEquals(owner, server) || owner.Id == server.Id
+            ? Path.GetFileName(zipPath)
+            : $"{Path.GetFileName(zipPath)} from {owner.DisplayName}");
     }
 
     public List<BackupEntry> GetBackupsForServer(GameServer server)
@@ -602,6 +682,9 @@ public class BackupService
             "tmodloader"       => [TModLoaderPlugin.SaveDir(server)],
             "lastoasis" or "lastoasisclassic" => [Path.Combine(server.InstallPath, "Mist", "Saved")],
             "enshrouded"       => [Path.Combine(server.InstallPath, "savegame")],
+            // Worlds and the game's own backups are in R5\Saved\SaveProfiles; ServerDescription.json ties the server to its
+            // world (WorldIslandId) and keeps the invite code - without it the server starts a new world.
+            "windrose"         => [WindRosePlugin.SaveProfilesDir(server), WindRosePlugin.DescriptionFile(server)],
             // Sapiens is started with --savedir <install>\savedata; the worlds are under sapiens\players.
             "sapiens"          => [Path.Combine(SapiensPlugin.SaveRoot(server), "sapiens", "players"), Path.Combine(SapiensPlugin.SaveRoot(server), "sapiens", "mods")],
             // Started with +server_dir <install>\server_data: server_config.xml and the saves are there.

@@ -75,6 +75,54 @@ public class ServerHygieneService
             dir.Contains($"{System.IO.Path.DirectorySeparatorChar}{name}", StringComparison.OrdinalIgnoreCase));
     }
 
+    public const int DefaultCleanupDays = 14;
+
+    public sealed record CleanupResult(int Removed, long Bytes, int Skipped)
+    {
+        public string Summary => Removed == 0 && Skipped == 0
+            ? "Nothing old enough to clean up"
+            : $"Removed {Removed} file(s), {FormatSize(Bytes)}" + (Skipped > 0 ? $"; {Skipped} in use or protected, left as they are" : "");
+    }
+
+    /// <summary>
+    /// Scheduled clean-up: the same log files, crash dumps, crash report folders and leftover temp files as the
+    /// manual clean-up, but only those not changed for <paramref name="olderThanDays"/> days. Safe while the server
+    /// runs: the log it is writing is recent, and files that are open or read-only are skipped, not forced.
+    /// </summary>
+    public CleanupResult CleanOldFiles(GameServer server, int olderThanDays)
+    {
+        if (olderThanDays < 1) olderThanDays = DefaultCleanupDays;
+        var cutoff = DateTime.Now.AddDays(-olderThanDays);
+        int removed = 0, skipped = 0; long bytes = 0;
+        foreach (var item in ScanJunk(server))
+        {
+            try
+            {
+                if (item.IsDirectory)
+                {
+                    // A crash report folder goes only when nothing inside it is newer than the cutoff.
+                    var newest = Directory.EnumerateFiles(item.Path, "*", SearchOption.AllDirectories)
+                        .Select(f => File.GetLastWriteTime(f)).DefaultIfEmpty(Directory.GetLastWriteTime(item.Path)).Max();
+                    if (newest > cutoff) continue;
+                    Directory.Delete(item.Path, recursive: true);
+                }
+                else
+                {
+                    var fi = new FileInfo(item.Path);
+                    if (fi.LastWriteTime > cutoff) continue;
+                    if (fi.IsReadOnly) { skipped++; continue; }
+                    fi.Delete();
+                }
+                removed++; bytes += item.SizeBytes;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { skipped++; }
+        }
+        return new CleanupResult(removed, bytes, skipped);
+    }
+
+    private static string FormatSize(long b) => b >= 1_073_741_824 ? $"{b / 1_073_741_824.0:F1} GB"
+        : b >= 1_048_576 ? $"{b / 1_048_576.0:F1} MB" : $"{b / 1024.0:F0} KB";
+
     public void DeleteJunk(IEnumerable<JunkItem> items)
     {
         foreach (var item in items)

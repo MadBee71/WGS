@@ -20,6 +20,9 @@ public class ConfigService
     /// but it no longer means "the AppData folder."</summary>
     static readonly string DataDir = Path.Combine(ExeDir, "WGS_Data");
 
+    /// <summary>WGS_Data next to the exe — the same folder <see cref="AppDataPath"/> gives, without a ConfigService.</summary>
+    public static string DataFolder => DataDir;
+
     /// <summary>Set to the old %AppData%\WGS path only when a migration actually ran this
     /// startup — App.xaml.cs uses this to decide whether to ask the user, once, whether to
     /// delete the now-unused old copy or keep it. Null on every other run (already migrated,
@@ -91,6 +94,8 @@ public class ConfigService
     public double CrashPredictionHighCpuPercent { get; set; } = 98.0;
     public bool   EnableUPnP             { get; set; } = false;
     public string SortMode               { get; set; } = "name-asc";
+    /// <summary>Colour theme name (see ThemeService). Applied when WGS starts.</summary>
+    public string Theme                  { get; set; } = "Default";
     public bool   HasSeenOnboarding      { get; set; } = false;
     public bool   HasSeenNewGamesNotice  { get; set; } = false;
     public bool   OptimizeRamBeforeStart { get; set; } = false;
@@ -157,7 +162,8 @@ public class ConfigService
         HealthCheckAction HealthCheckAction = HealthCheckAction.Notify,
         bool   ServiceModeEnabled = false,
         string ServiceModeUrl = "http://localhost:8766",
-        string ServiceModeToken = "");
+        string ServiceModeToken = "",
+        string Theme = "Default");
 
     private void LoadSettings()
     {
@@ -195,6 +201,7 @@ public class ConfigService
             ServiceModeEnabled = d.ServiceModeEnabled;
             ServiceModeUrl     = string.IsNullOrEmpty(d.ServiceModeUrl) ? "http://localhost:8766" : d.ServiceModeUrl;
             ServiceModeToken   = d.ServiceModeToken;
+            Theme              = string.IsNullOrWhiteSpace(d.Theme) ? "Default" : d.Theme;
         }
         catch { }
     }
@@ -209,7 +216,7 @@ public class ConfigService
             EnableUPnP, SortMode, CrashPredictionLowMemOnly, CrashPredictionLowMemPercent,
             CrashPredictionHighCpuOnly, CrashPredictionHighCpuPercent, HasSeenOnboarding,
             HasSeenNewGamesNotice, OptimizeRamBeforeStart, HealthCheckEnabled, HealthCheckFailThreshold, HealthCheckAction,
-            ServiceModeEnabled, ServiceModeUrl, ServiceModeToken);
+            ServiceModeEnabled, ServiceModeUrl, ServiceModeToken, Theme);
         WriteAtomic(SettingsFile, JsonConvert.SerializeObject(d, Formatting.Indented));
     }
 

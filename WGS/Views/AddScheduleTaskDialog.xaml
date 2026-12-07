@@ -5,9 +5,9 @@
         SizeToContent="Height"
         WindowStartupLocation="CenterOwner"
         ResizeMode="NoResize"
-        Background="#0d1117"
-        Foreground="#e6edf3"
-        BorderBrush="#30363d" BorderThickness="1"
+        Background="{StaticResource BgDeepBrush}"
+        Foreground="{StaticResource TextPrimaryBrush}"
+        BorderBrush="{StaticResource BorderBrush}" BorderThickness="1"
         WindowStyle="SingleBorderWindow">
     <Window.Resources>
         <ResourceDictionary>
@@ -18,9 +18,9 @@
     </Window.Resources>
     <StackPanel Margin="24">
         <TextBlock Text="Scheduled Task" FontSize="16" FontWeight="Bold" Margin="0,0,0,20"
-                   Foreground="#e6edf3"/>
+                   Foreground="{StaticResource TextPrimaryBrush}"/>
 
-        <TextBlock Text="Action" Foreground="#8b949e" FontSize="12" Margin="0,0,0,4"/>
+        <TextBlock Text="Action" Foreground="{StaticResource TextSecondaryBrush}" FontSize="12" Margin="0,0,0,4"/>
         <ComboBox x:Name="CbAction" Margin="0,0,0,14" Style="{StaticResource DarkComboBox}"
                   SelectionChanged="CbAction_SelectionChanged">
             <ComboBoxItem Content="Restart" IsSelected="True"/>
@@ -32,29 +32,39 @@
             <ComboBoxItem Content="Wipe (full — map + player data)"/>
             <ComboBoxItem Content="Wipe (map only)"/>
             <ComboBoxItem Content="Broadcast message to players"/>
+            <ComboBoxItem Content="Clean up old log &amp; crash files"/>
         </ComboBox>
 
         <!-- Quick Command panel (index 5) -->
         <StackPanel x:Name="CommandPanel" Visibility="Collapsed" Margin="0,0,0,14">
-            <TextBlock Text="Saved quick command (optional)" Foreground="#8b949e" FontSize="12" Margin="0,0,0,4"/>
+            <TextBlock Text="Saved quick command (optional)" Foreground="{StaticResource TextSecondaryBrush}" FontSize="12" Margin="0,0,0,4"/>
             <ComboBox x:Name="CbQuickCommand" Margin="0,0,0,8" Style="{StaticResource DarkComboBox}"
                       DisplayMemberPath="Label" SelectionChanged="CbQuickCommand_SelectionChanged"/>
-            <TextBlock Text="Console command to send" Foreground="#8b949e" FontSize="12" Margin="0,0,0,4"/>
+            <TextBlock Text="Console command to send" Foreground="{StaticResource TextSecondaryBrush}" FontSize="12" Margin="0,0,0,4"/>
             <TextBox x:Name="TbCommand" Margin="0,0,0,0" Padding="10,6"
-                     Background="#161b22" Foreground="#e6edf3" BorderBrush="#30363d"
+                     Background="{StaticResource BgSurfaceBrush}" Foreground="{StaticResource TextPrimaryBrush}" BorderBrush="{StaticResource BorderBrush}"
                      FontFamily="Consolas"/>
         </StackPanel>
 
         <!-- Broadcast panel (index 8) -->
         <StackPanel x:Name="BroadcastPanel" Visibility="Collapsed" Margin="0,0,0,14">
-            <TextBlock Text="Message to broadcast to all players" Foreground="#8b949e" FontSize="12" Margin="0,0,0,4"/>
+            <TextBlock Text="Message to broadcast to all players" Foreground="{StaticResource TextSecondaryBrush}" FontSize="12" Margin="0,0,0,4"/>
             <TextBox x:Name="TbBroadcast" Padding="10,6"
-                     Background="#161b22" Foreground="#e6edf3" BorderBrush="#30363d"/>
+                     Background="{StaticResource BgSurfaceBrush}" Foreground="{StaticResource TextPrimaryBrush}" BorderBrush="{StaticResource BorderBrush}"/>
             <TextBlock Text="WGS will automatically wrap this in the game's broadcast command." FontSize="11"
-                       Foreground="#6e7681" Margin="0,4,0,0"/>
+                       Foreground="{StaticResource TextDimBrush}" Margin="0,4,0,0"/>
         </StackPanel>
 
-        <TextBlock Text="Frequency" Foreground="#8b949e" FontSize="12" Margin="0,0,0,4"/>
+        <!-- Clean-up panel (index 9) -->
+        <StackPanel x:Name="CleanupPanel" Visibility="Collapsed" Margin="0,0,0,14">
+            <TextBlock Text="Remove files not changed for (days)" Foreground="{StaticResource TextSecondaryBrush}" FontSize="12" Margin="0,0,0,4"/>
+            <TextBox x:Name="TbCleanupDays" Text="14" Padding="10,6" Width="80" HorizontalAlignment="Left"
+                     Background="{StaticResource BgSurfaceBrush}" Foreground="{StaticResource TextPrimaryBrush}" BorderBrush="{StaticResource BorderBrush}"/>
+            <TextBlock TextWrapping="Wrap" FontSize="11" Foreground="{StaticResource TextDimBrush}" Margin="0,4,0,0"
+                       Text="Log files, crash dumps, crash report folders and leftover update temp files in the server folder. Saves, configs and mod loader folders (BepInEx, MelonLoader, SML2) are never touched. Files in use are skipped."/>
+        </StackPanel>
+
+        <TextBlock Text="Frequency" Foreground="{StaticResource TextSecondaryBrush}" FontSize="12" Margin="0,0,0,4"/>
         <ComboBox x:Name="CbFreq" Margin="0,0,0,14" Style="{StaticResource DarkComboBox}"
                   SelectionChanged="CbFreq_SelectionChanged">
             <ComboBoxItem Content="Daily" IsSelected="True"/>
@@ -63,7 +73,7 @@
         </ComboBox>
 
         <StackPanel x:Name="DayPanel" Visibility="Collapsed" Margin="0,0,0,14">
-            <TextBlock Text="Day of week" Foreground="#8b949e" FontSize="12" Margin="0,0,0,4"/>
+            <TextBlock Text="Day of week" Foreground="{StaticResource TextSecondaryBrush}" FontSize="12" Margin="0,0,0,4"/>
             <ComboBox x:Name="CbDay" Style="{StaticResource DarkComboBox}">
                 <ComboBoxItem Content="Monday" IsSelected="True"/>
                 <ComboBoxItem Content="Tuesday"/>
@@ -76,7 +86,7 @@
         </StackPanel>
 
         <StackPanel x:Name="IntervalPanel" Visibility="Collapsed" Margin="0,0,0,14">
-            <TextBlock Text="Repeat every" Foreground="#8b949e" FontSize="12" Margin="0,0,0,4"/>
+            <TextBlock Text="Repeat every" Foreground="{StaticResource TextSecondaryBrush}" FontSize="12" Margin="0,0,0,4"/>
             <Grid>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*"/>
@@ -84,7 +94,7 @@
                     <ColumnDefinition Width="140"/>
                 </Grid.ColumnDefinitions>
                 <TextBox x:Name="TbInterval" Grid.Column="0" Text="60" Padding="10,6"
-                         Background="#161b22" Foreground="#e6edf3" BorderBrush="#30363d"
+                         Background="{StaticResource BgSurfaceBrush}" Foreground="{StaticResource TextPrimaryBrush}" BorderBrush="{StaticResource BorderBrush}"
                          FontFamily="Consolas"/>
                 <ComboBox x:Name="CbIntervalUnit" Grid.Column="2" Style="{StaticResource DarkComboBox}">
                     <ComboBoxItem Content="Minutes" IsSelected="True"/>
@@ -94,15 +104,15 @@
         </StackPanel>
 
         <StackPanel x:Name="TimePanel" Margin="0,0,0,20">
-            <TextBlock Text="Time (HH:mm)" Foreground="#8b949e" FontSize="12" Margin="0,0,0,4"/>
+            <TextBlock Text="Time (HH:mm)" Foreground="{StaticResource TextSecondaryBrush}" FontSize="12" Margin="0,0,0,4"/>
             <TextBox x:Name="TbTime" Text="04:00" Padding="10,6"
-                     Background="#161b22" Foreground="#e6edf3" BorderBrush="#30363d"
+                     Background="{StaticResource BgSurfaceBrush}" Foreground="{StaticResource TextPrimaryBrush}" BorderBrush="{StaticResource BorderBrush}"
                      FontFamily="Consolas"/>
         </StackPanel>
 
         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
             <Button Content="Cancel" Click="Cancel_Click" Padding="16,8" Margin="0,0,8,0"
-                    Background="#21262d" Foreground="#e6edf3" BorderThickness="1" BorderBrush="#30363d"
+                    Background="{StaticResource BgSurface2Brush}" Foreground="{StaticResource TextPrimaryBrush}" BorderThickness="1" BorderBrush="{StaticResource BorderBrush}"
                     Cursor="Hand"/>
             <Button Content="Add task" Click="Add_Click" Padding="16,8"
                     Background="#1f6feb" Foreground="#fff" BorderThickness="0" Cursor="Hand"/>

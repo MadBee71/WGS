@@ -6,10 +6,10 @@
         ResizeMode="NoResize" WindowStyle="None"
         AllowsTransparency="True"
         Background="Transparent">
-    <Border Background="#1c2128" CornerRadius="10" BorderBrush="#30363d" BorderThickness="1">
+    <Border Background="{StaticResource BgDialogBrush}" CornerRadius="10" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1">
         <StackPanel Margin="28,24">
             <TextBlock Text="👋 Welcome to WGS" FontSize="18" FontWeight="Bold" Foreground="White" Margin="0,0,0,12"/>
-            <TextBlock TextWrapping="Wrap" FontSize="13" Foreground="#c9d1d9" Margin="0,0,0,10">
+            <TextBlock TextWrapping="Wrap" FontSize="13" Foreground="{StaticResource TextBodyBrush}" Margin="0,0,0,10">
                 Windows Game Server manages dedicated game servers from one panel. Quick start:
             </TextBlock>
             <Grid Margin="0,0,0,16">
@@ -24,19 +24,19 @@
                     <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
 
-                <TextBlock Grid.Row="0" Grid.Column="0" Text="1." FontWeight="Bold" FontSize="13" Foreground="#58A6FF" Margin="0,0,0,8"/>
-                <TextBlock Grid.Row="0" Grid.Column="1" Text="Click '+ Add Server', pick a game, give it a descriptive name." TextWrapping="Wrap" FontSize="13" Foreground="#c9d1d9" Margin="0,0,0,8"/>
+                <TextBlock Grid.Row="0" Grid.Column="0" Text="1." FontWeight="Bold" FontSize="13" Foreground="{StaticResource AccentBlueBrush}" Margin="0,0,0,8"/>
+                <TextBlock Grid.Row="0" Grid.Column="1" Text="Click '+ Add Server', pick a game, give it a descriptive name." TextWrapping="Wrap" FontSize="13" Foreground="{StaticResource TextBodyBrush}" Margin="0,0,0,8"/>
 
-                <TextBlock Grid.Row="1" Grid.Column="0" Text="2." FontWeight="Bold" FontSize="13" Foreground="#58A6FF" Margin="0,0,0,8"/>
-                <TextBlock Grid.Row="1" Grid.Column="1" Text="Click 'Install / Update' — WGS downloads SteamCMD and the server automatically." TextWrapping="Wrap" FontSize="13" Foreground="#c9d1d9" Margin="0,0,0,8"/>
+                <TextBlock Grid.Row="1" Grid.Column="0" Text="2." FontWeight="Bold" FontSize="13" Foreground="{StaticResource AccentBlueBrush}" Margin="0,0,0,8"/>
+                <TextBlock Grid.Row="1" Grid.Column="1" Text="Click 'Install / Update' — WGS downloads SteamCMD and the server automatically." TextWrapping="Wrap" FontSize="13" Foreground="{StaticResource TextBodyBrush}" Margin="0,0,0,8"/>
 
-                <TextBlock Grid.Row="2" Grid.Column="0" Text="3." FontWeight="Bold" FontSize="13" Foreground="#58A6FF" Margin="0,0,0,8"/>
-                <TextBlock Grid.Row="2" Grid.Column="1" Text="Use the Settings tab for ports/password, Console to send commands, and Schedule for automatic restarts/backups." TextWrapping="Wrap" FontSize="13" Foreground="#c9d1d9" Margin="0,0,0,8"/>
+                <TextBlock Grid.Row="2" Grid.Column="0" Text="3." FontWeight="Bold" FontSize="13" Foreground="{StaticResource AccentBlueBrush}" Margin="0,0,0,8"/>
+                <TextBlock Grid.Row="2" Grid.Column="1" Text="Use the Settings tab for ports/password, Console to send commands, and Schedule for automatic restarts/backups." TextWrapping="Wrap" FontSize="13" Foreground="{StaticResource TextBodyBrush}" Margin="0,0,0,8"/>
 
-                <TextBlock Grid.Row="3" Grid.Column="0" Text="4." FontWeight="Bold" FontSize="13" Foreground="#58A6FF"/>
-                <TextBlock Grid.Row="3" Grid.Column="1" Text="Game isn't on the list? Use the 🎮 Plugin Creator wizard in the bottom toolbar." TextWrapping="Wrap" FontSize="13" Foreground="#c9d1d9"/>
+                <TextBlock Grid.Row="3" Grid.Column="0" Text="4." FontWeight="Bold" FontSize="13" Foreground="{StaticResource AccentBlueBrush}"/>
+                <TextBlock Grid.Row="3" Grid.Column="1" Text="Game isn't on the list? Use the 🎮 Plugin Creator wizard in the bottom toolbar." TextWrapping="Wrap" FontSize="13" Foreground="{StaticResource TextBodyBrush}"/>
             </Grid>
-            <CheckBox x:Name="DontShowAgainCheck" Content="Don't show this again" Foreground="#8b949e" FontSize="12" Margin="0,0,0,16"/>
+            <CheckBox x:Name="DontShowAgainCheck" Content="Don't show this again" Foreground="{StaticResource TextSecondaryBrush}" FontSize="12" Margin="0,0,0,16"/>
             <Button Content="Got it" HorizontalAlignment="Right" Width="100" Height="34"
                     Background="#238636" Foreground="White" BorderThickness="0"
                     Cursor="Hand" Click="GotItClick"/>

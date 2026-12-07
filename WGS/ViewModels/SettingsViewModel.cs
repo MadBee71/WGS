@@ -86,6 +86,12 @@ public partial class SettingsViewModel : BaseViewModel
     /// <summary>Set right after Save when the toggle actually changed — the UI shows a
     /// "restart WGS to apply" notice, since IServerBackend is chosen once at DI startup.</summary>
     [ObservableProperty] private bool   _serviceModeRestartRequired;
+    [ObservableProperty] private string _theme = ThemeService.DefaultTheme;
+    public IReadOnlyList<string> ThemeNames => ThemeService.Names;
+    /// <summary>The theme WGS was started with; a different choice is used after the next start.</summary>
+    private string _activeTheme = ThemeService.DefaultTheme;
+    public bool ThemeRestartRequired => Theme != _activeTheme;
+    partial void OnThemeChanged(string value) => OnPropertyChanged(nameof(ThemeRestartRequired));
 
     public string SlaveConnectionUrl => BuildSlaveUrl();
 
@@ -239,6 +245,8 @@ public partial class SettingsViewModel : BaseViewModel
         HealthCheckEnabled        = _config.HealthCheckEnabled;
         HealthCheckFailThreshold  = _config.HealthCheckFailThreshold;
         HealthCheckAction         = _config.HealthCheckAction;
+        _activeTheme              = ThemeService.Normalize(_config.Theme);
+        Theme                     = _activeTheme;
         StartWithWindows         = GetStartWithWindows();
     }
 
@@ -293,6 +301,8 @@ public partial class SettingsViewModel : BaseViewModel
         WebApiToken                    = _config.WebApiToken; // reflect generated token back to UI
         _config.SlaveMode              = SlaveMode;
         _config.SlaveName              = SlaveName;
+        var themeChanged               = ThemeService.Normalize(_config.Theme) != ThemeService.Normalize(Theme);
+        _config.Theme                  = ThemeService.Normalize(Theme);
         ServiceModeRestartRequired     = _config.ServiceModeEnabled != ServiceModeEnabled
                                        || _config.ServiceModeUrl != ServiceModeUrl
                                        || _config.ServiceModeToken != ServiceModeToken;
@@ -335,7 +345,8 @@ public partial class SettingsViewModel : BaseViewModel
 
         SetStartWithWindows(StartWithWindows);
 
-        WpfMsgBox.Show("Settings saved.", "WGS", WpfMsgBoxButton.OK, WpfMsgBoxImage.Information);
+        WpfMsgBox.Show(themeChanged ? "Settings saved.\n\nThe colour theme changes the next time WGS starts." : "Settings saved.",
+            "WGS", WpfMsgBoxButton.OK, WpfMsgBoxImage.Information);
     }
 
     [RelayCommand]

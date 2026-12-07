@@ -12,6 +12,7 @@ public partial class PluginCreatorView : Window
         DataContext = vm;
         vm.PluginCreated += () => Dispatcher.Invoke(Close);
         vm.Cancelled     += () => Dispatcher.Invoke(Close);
+        vm.BrowseCommunityRequested += () => Dispatcher.Invoke(Close);
     }
 
     private void TitleBar_MouseDown(object sender, MouseButtonEventArgs e)

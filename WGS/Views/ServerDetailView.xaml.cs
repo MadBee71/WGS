@@ -29,7 +29,15 @@ public partial class ServerDetailView : System.Windows.Controls.UserControl
         {
             _hookedLog = vm.FilteredLog;
             _hookedLog.CollectionChanged += OnLogChanged;
+            // Another server picked while the history tab is open: its Loaded doesn't fire again.
+            if (HistoryTab.IsSelected) _ = vm.LoadHistoryAsync();
         }
+    }
+
+    // The history is read when its tab is opened, not for every server when WGS starts.
+    private void HistoryGrid_Loaded(object sender, RoutedEventArgs e)
+    {
+        if (DataContext is ServerViewModel vm) _ = vm.LoadHistoryAsync();
     }
 
     // The console list is virtualized, and its ScrollViewer lives inside the ItemsControl's template

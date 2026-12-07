@@ -101,6 +101,10 @@ public class RemoteServerBackend : IServerBackend
         // The HTTP call blocks until the remote install/update finishes (same simple pattern as
         // "backup" below), so there is no line-by-line progress to forward — best effort only.
         => PostAsync($"/api/servers/{Enc(server.Id)}/update");
+    public Task RestoreBackupAsNewAsync(GameServer source, string fileName, GameServer target, IProgress<string>? log = null)
+        => PostAsync($"/api/servers/{Enc(target.Id)}/restore-from-backup", new { sourceId = source.Id, fileName });
+    public Task ValidateAsync(GameServer server, IProgress<string>? log = null)
+        => PostAsync($"/api/servers/{Enc(server.Id)}/validate");
 
     public async Task<bool> HasPendingBuildChannelChoiceAsync(string serverId)
     {
@@ -140,6 +144,26 @@ public class RemoteServerBackend : IServerBackend
     {
         using var doc = await PostJsonAsync($"/api/servers/{Enc(server.Id)}/backups/create");
         return ParseBackupEntry(doc.RootElement);
+    }
+
+    public async Task<List<ServerEvent>> GetServerEventsAsync(string serverId, int max = 300)
+    {
+        using var doc = await GetJsonAsync($"/api/servers/{Enc(serverId)}/events?max={max}");
+        return doc.RootElement.ValueKind == JsonValueKind.Array
+            ? doc.RootElement.Deserialize<List<ServerEvent>>(new JsonSerializerOptions { PropertyNameCaseInsensitive = true }) ?? []
+            : [];
+    }
+
+    public async Task<Games.TickRate?> GetTickRateAsync(GameServer server)
+    {
+        try
+        {
+            using var doc = await GetJsonAsync($"/api/servers/{Enc(server.Id)}/tickrate");
+            return doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty("Value", out _)
+                ? doc.RootElement.Deserialize<Games.TickRate>(new JsonSerializerOptions { PropertyNameCaseInsensitive = true })
+                : null;
+        }
+        catch { return null; }   // older service without this route, or not reachable right now
     }
 
     public async Task<List<BackupEntry>> GetBackupsAsync(GameServer server)

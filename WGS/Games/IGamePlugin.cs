@@ -126,6 +126,20 @@ public interface IGamePlugin
     /// Values: "source" | "rust" | "minecraft" | "ark" | "unreal" | "battleye" | ""
     /// </summary>
     string EngineFamily { get; }
+
+    /// <summary>RCON commands that report the tick rate / server FPS, tried in order until one gives a reading
+    /// (the first that works is remembered). Empty = no RCON tick rate for this game.</summary>
+    IReadOnlyList<string> GetTickRateCommands(GameServer server) => [];
+
+    /// <summary>Reads the reply of one of <see cref="GetTickRateCommands"/>; null if it is not a tick rate reply.</summary>
+    TickRate? ParseTickRate(string command, string reply) => null;
+
+    /// <summary>A tick rate the server writes into its own console/log output on its own (7 Days to Die, Arma Reforger);
+    /// null for any other line.</summary>
+    TickRate? ParseTickRateLogLine(string line) => null;
+
+    /// <summary>True when <see cref="ParseTickRateLogLine"/> can give readings for this game.</summary>
+    bool HasLogTickRate => false;
 }
 
 public class ConfigField

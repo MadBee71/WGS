@@ -62,7 +62,11 @@ public partial class ServerViewModel : BaseViewModel, IDisposable
     private const int MaxConsoleLines = 2000;
     public ObservableCollection<ConsoleMessage> Log { get; } = [];
     public ObservableCollection<BackupEntry> Backups { get; } = [];
-    public ObservableCollection<string> ActionLog { get; } = [];
+    /// <summary>The server's history (Action Log tab), newest first — loaded when the tab is opened.</summary>
+    public ObservableCollection<ServerEvent> History { get; } = [];
+    [ObservableProperty] private string _historyStatus = string.Empty;
+    private bool _historyWanted;
+    private int _historyLoading;
 
     [ObservableProperty] private int _serverNumber;
 
@@ -537,6 +541,19 @@ public partial class ServerViewModel : BaseViewModel, IDisposable
         ? $"{(int)t.TotalHours:D2}:{t.Minutes:D2}:{t.Seconds:D2}"
         : "--:--:--";
 
+    /// <summary>The game server's Windows process ID while it runs (the "PID" column of Task Manager's
+    /// Details tab), so it can be found there, in Resource Monitor or in a firewall log.</summary>
+    public string PidText
+    {
+        get
+        {
+            if (Server.Status != ServerStatus.Running) return "";
+            int pid = ServiceMode ? _servicePerfPid : (_manager.GetInstance(Server.Id)?.Process?.Id ?? 0);
+            if (pid <= 0) pid = Server.RunningPid;
+            return pid > 0 ? pid.ToString() : "";
+        }
+    }
+
     public string DailyRestartTimeText
     {
         get => Server.DailyRestartTime.ToString(@"hh\:mm");
@@ -799,7 +816,55 @@ public partial class ServerViewModel : BaseViewModel, IDisposable
     // ── Install / Update ────────────────────────────────────────────────────
 
     [RelayCommand]
-    private async Task InstallAsync()
+    private Task InstallAsync() => RunInstallAsync(validate: false);
+
+    /// <summary>Shown for games installed through SteamCMD.</summary>
+    public bool CanValidate => Plugin?.SteamAppId > 0;
+
+    [RelayCommand]
+    private async Task ValidateAsync()
+    {
+        if (Plugin == null || IsInstalling) return;
+        var answer = System.Windows.MessageBox.Show(
+            "Validate checks every game file against Steam and downloads again the ones that are missing or damaged. "
+            + "Use it when the server won't start after an update or crashes on startup.\n\n"
+            + "Saves and settings files the server creates itself are not touched. A file that came with the game and "
+            + "was edited by hand (for example a default settings file inside the game folder) is put back to the original.\n\n"
+            + (IsRunning ? "The server is stopped first and started again afterwards.\n\n" : "")
+            + "Validate now?",
+            "Validate game files", System.Windows.MessageBoxButton.YesNo, System.Windows.MessageBoxImage.Question);
+        if (answer != System.Windows.MessageBoxResult.Yes) return;
+        await RunValidateAsync();
+    }
+
+    /// <summary>Fills this (new, empty) server from a backup of <paramref name="source"/> — see
+    /// MainViewModel.RestoreBackupAsNewServer. Progress shows in this server's console.</summary>
+    public async Task RunRestoreFromBackupAsync(GameServer source, BackupEntry entry)
+    {
+        IsInstalling = true;
+        AppendLog($"[Restore] Making this server from the backup of \"{source.DisplayName}\" taken {entry.CreatedAt:dd.MM.yyyy HH:mm}.", ConsoleMessageType.System);
+        try
+        {
+            await _backend.RestoreBackupAsNewAsync(source, Path.GetFileName(entry.FilePath), Server, new Progress<string>(msg =>
+            {
+                AppendLog(msg, ConsoleMessageType.System);
+                RefreshStatus();
+            }));
+            if (Server.Status == ServerStatus.NotInstalled) Server.Status = ServerStatus.Stopped;
+        }
+        catch (Exception ex) { AppendLog("[ERR] " + ex.Message, ConsoleMessageType.Error); }
+        finally
+        {
+            IsInstalling = false;
+            RefreshStatus();
+            OnPropertyChanged(nameof(InstalledVersionText));
+        }
+    }
+
+    /// <summary>Validate without asking (dashboard / API callers already chose it).</summary>
+    public Task RunValidateAsync() => RunInstallAsync(validate: true);
+
+    private async Task RunInstallAsync(bool validate)
     {
         if (Plugin == null) return;
         IsInstalling = true;
@@ -810,11 +875,13 @@ public partial class ServerViewModel : BaseViewModel, IDisposable
             // The log callback also re-raises RefreshStatus() on every line, since Server.Status
             // is mutated deep inside that call (same GameServer instance, no INPC on the model
             // itself) and the status badge needs to track it live, not just once at the end.
-            await _backend.InstallAsync(Server, new Progress<string>(msg =>
+            var progress = new Progress<string>(msg =>
             {
                 AppendLog(msg, ConsoleMessageType.System);
                 RefreshStatus();
-            }));
+            });
+            if (validate) await _backend.ValidateAsync(Server, progress);
+            else          await _backend.InstallAsync(Server, progress);
             OnPropertyChanged(nameof(InstalledVersionText));
         }
         catch (FileNotFoundException ex)
@@ -1523,6 +1590,7 @@ public partial class ServerViewModel : BaseViewModel, IDisposable
         _playerRefreshTimer.Elapsed  += (_, _) => _ = FetchOnlinePlayersAsync().ContinueWith(t => AppendLog($"[Players] {t.Exception!.InnerException?.Message}", ConsoleMessageType.Warning), System.Threading.Tasks.TaskContinuationOptions.OnlyOnFaulted);
         _playerRefreshTimer.AutoReset = true;
         _playerRefreshTimer.Start();
+        StartTickRefresh();
 
         // REST-based player plugins (e.g. Palworld) need a few seconds after the process
         // starts before their HTTP API is actually listening — fetching immediately just
@@ -1538,6 +1606,94 @@ public partial class ServerViewModel : BaseViewModel, IDisposable
         _playerRefreshTimer?.Stop();
         _playerRefreshTimer?.Dispose();
         _playerRefreshTimer = null;
+        StopTickRefresh();
+    }
+
+    // ── Tick rate / server FPS ──────────────────────────────────────────────
+    // Read every 30 s while the server runs: from the game's own HTTP API (backend, works in service mode too) or
+    // over RCON like the player list. Shown next to Uptime/PID only when the game actually gave a reading.
+
+    private System.Timers.Timer? _tickTimer;
+    private string? _tickCommand;                                   // the RCON command that gave a reading
+    private readonly HashSet<string> _tickCommandsRefused = [];     // answered, but not with a tick rate
+
+    [ObservableProperty] private string _tickRateText   = "";
+    [ObservableProperty] private string _tickRateTip    = "";
+    [ObservableProperty] private string _tickRateHealth = "";      // ok / low / bad, "" when the game has no target
+    public bool HasTickRate => TickRateText.Length > 0;
+    partial void OnTickRateTextChanged(string value) => OnPropertyChanged(nameof(HasTickRate));
+
+    private bool SupportsTickRate => Plugin is Games.ITickRateApiPlugin || Plugin?.HasLogTickRate == true
+                                     || (Plugin?.GetTickRateCommands(Server).Count ?? 0) > 0;
+
+    private void StartTickRefresh()
+    {
+        StopTickRefresh();
+        _tickCommand = null;
+        _tickCommandsRefused.Clear();
+        if (!SupportsTickRate) return;
+        _tickTimer = new System.Timers.Timer(30_000) { AutoReset = true };
+        _tickTimer.Elapsed += (_, _) => _ = FetchTickRateSafeAsync();
+        _tickTimer.Start();
+        _ = Task.Delay(20_000).ContinueWith(_ => { if (_tickTimer != null) _ = FetchTickRateSafeAsync(); });
+    }
+
+    private void StopTickRefresh()
+    {
+        _tickTimer?.Stop();
+        _tickTimer?.Dispose();
+        _tickTimer = null;
+        WpfApplication.Current?.Dispatcher?.BeginInvoke(() => { TickRateText = ""; TickRateTip = ""; TickRateHealth = ""; });
+    }
+
+    private async Task FetchTickRateSafeAsync()
+    {
+        try { await FetchTickRateAsync(); }
+        catch { /* a missed reading is not worth a console warning; the next tick tries again */ }
+    }
+
+    private async Task FetchTickRateAsync()
+    {
+        if (Plugin == null || !IsRunning) return;
+        Games.TickRate? rate = null;
+        string source = "";
+
+        // Web API games, and games that write their own stats line (7 Days to Die, Arma Reforger) - through the
+        // backend, so it works the same with the background service.
+        rate = await _backend.GetTickRateAsync(Server);
+        if (rate != null)
+            source = Plugin is Games.ITickRateApiPlugin ? "the game's web API" : "the server's log";
+        else if (Plugin is not Games.ITickRateApiPlugin && RconConnected && _rcon != null)
+        {
+            var commands = _tickCommand != null
+                ? [_tickCommand]
+                : Plugin.GetTickRateCommands(Server).Where(c => !_tickCommandsRefused.Contains(c)).ToList();
+            foreach (var cmd in commands)
+            {
+                string reply;
+                await _rconLock.WaitAsync();
+                try   { if (_rcon == null) return; reply = await _rcon.SendCommandAsync(cmd); }
+                finally { _rconLock.Release(); }
+                if (string.IsNullOrWhiteSpace(reply)) return;            // no answer now (starting, busy) - try later
+                rate = Plugin.ParseTickRate(cmd, reply);
+                if (rate != null) { _tickCommand = cmd; source = $"RCON \"{cmd}\""; break; }
+                if (_tickCommand == null) _tickCommandsRefused.Add(cmd);  // e.g. "Unknown command" - try the next one
+            }
+        }
+        // A zero reading means "not measured yet" (Rust reports Framerate 0 for its first minutes) -
+        // keep the working command but show nothing rather than a scary 0.
+        if (rate is { Value: <= 0 }) rate = null;
+
+        WpfApplication.Current?.Dispatcher?.Invoke(() =>
+        {
+            if (rate == null || !IsRunning) { TickRateText = ""; TickRateTip = ""; TickRateHealth = ""; return; }
+            TickRateText   = rate.Text;
+            TickRateHealth = rate.Health;
+            var target = rate.Target is > 0 ? $" (target {rate.Target:0.#})" : "";
+            TickRateTip = $"How fast the server simulates the game{target}" +
+                          (string.IsNullOrEmpty(rate.Detail) ? "" : $" — {rate.Detail}") +
+                          $". Read from {source} every 30 seconds.";
+        });
     }
 
     [RelayCommand]
@@ -2285,7 +2441,7 @@ public partial class ServerViewModel : BaseViewModel, IDisposable
                 {
                     CpuPercent = Math.Round(m.CurrentCpu, 1);
                     MemoryMb   = m.CurrentMemMb;
-                    OnPropertyChanged(nameof(UptimeText));
+                    OnPropertyChanged(nameof(UptimeText)); OnPropertyChanged(nameof(PidText));
                 });
             };
             _perfTimer.Start();
@@ -2420,14 +2576,36 @@ public partial class ServerViewModel : BaseViewModel, IDisposable
     public void AppendConsoleWarning(string text)
         => AppendLog(text, ConsoleMessageType.Warning);
 
+    // The status change itself is written to the history where the server runs (ServerManagerService, which also
+    // knows who did it); here an open history only has to be read again once that has been written.
     private void AddActionLog(string action)
     {
-        var entry = $"[{DateTime.Now:dd.MM HH:mm:ss}] {action}";
-        WpfApplication.Current?.Dispatcher?.Invoke(() =>
+        if (_historyWanted) _ = ReloadHistorySoonAsync();
+    }
+
+    private async Task ReloadHistorySoonAsync()
+    {
+        await Task.Delay(1500);
+        var d = WpfApplication.Current?.Dispatcher;
+        if (d != null) await d.InvokeAsync(LoadHistoryAsync).Task.Unwrap();
+    }
+
+    [RelayCommand]
+    public async Task LoadHistoryAsync()
+    {
+        _historyWanted = true;
+        if (Interlocked.Exchange(ref _historyLoading, 1) == 1) return;
+        try
         {
-            ActionLog.Insert(0, entry);
-            if (ActionLog.Count > 100) ActionLog.RemoveAt(ActionLog.Count - 1);
-        });
+            var list = await _backend.GetServerEventsAsync(Server.Id);
+            History.Clear();
+            foreach (var e in list) History.Add(e);
+            HistoryStatus = list.Count == 0
+                ? "Nothing recorded yet. Starts, stops, crashes, updates, backups and scheduled tasks show up here, with who or what did them."
+                : $"{list.Count} events · kept for {ServerEventLog.KeepDays} days · who did it: WGS, a web dashboard user, a Discord user, a schedule or an automatic action";
+        }
+        catch (Exception ex) { HistoryStatus = "The history could not be read: " + ex.Message; }
+        finally { Interlocked.Exchange(ref _historyLoading, 0); }
     }
 
     // ── Service mode ─────────────────────────────────────────────────────────
@@ -2457,7 +2635,7 @@ public partial class ServerViewModel : BaseViewModel, IDisposable
         if (_serviceUptime != uptime)
         {
             _serviceUptime = uptime;
-            OnPropertyChanged(nameof(UptimeText));
+            OnPropertyChanged(nameof(UptimeText)); OnPropertyChanged(nameof(PidText));
         }
         var firstSeen = !_serviceStateSeen;
         _serviceStateSeen = true;
@@ -2523,7 +2701,7 @@ public partial class ServerViewModel : BaseViewModel, IDisposable
         OnPropertyChanged(nameof(CanStart));
         OnPropertyChanged(nameof(CanStop));
         OnPropertyChanged(nameof(StatusColor));
-        OnPropertyChanged(nameof(UptimeText));
+        OnPropertyChanged(nameof(UptimeText)); OnPropertyChanged(nameof(PidText));
     }
 
     public void Dispose()

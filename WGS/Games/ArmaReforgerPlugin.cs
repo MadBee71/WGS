@@ -47,8 +47,17 @@ public class ArmaReforgerPlugin : GamePluginBase, IWorkshopPlugin, IA2SQueryPlug
     {
         var cfg = S(s, "configFile", "serverConfig.json");
         var profile = UsesInstallProfile(s) ? $" -profile \"{InstallProfileBase(s)}\"" : "";
-        return $"-config \"{s.InstallPath}\\{cfg}\"{profile} -bindPort {s.ServerPort} -a2sPort {s.QueryPort} -maxFPS 60";
+        // -logStats: the server writes "FPS: 60.0, frame time (avg: ...)" once a minute - WGS shows it as the tick rate in
+        // the server's header and keeps the line itself out of the console.
+        var stats = Regex.IsMatch(s.CustomArgs ?? "", @"(^|\s)-logStats(\s|$)", RegexOptions.IgnoreCase) ? "" : " -logStats 60000";
+        return $"-config \"{s.InstallPath}\\{cfg}\"{profile} -bindPort {s.ServerPort} -a2sPort {s.QueryPort} -maxFPS 60{stats}";
     }
+
+    public override TickRate? ParseTickRateLogLine(string line) => TickRateParsers.ReforgerLog(line);
+    public override bool HasLogTickRate => true;
+
+    // The stats line only feeds the tick rate shown in the server's header, so it is kept out of the console.
+    public override bool IsNoiseLine(string line) => base.IsNoiseLine(line) || TickRateParsers.ReforgerLog(line) != null;
 
     // Without -profile the server keeps its logs and saves in Documents\My Games\ArmaReforger — the folder the
     // game itself uses on that PC. New servers keep them in the install folder instead. A server that already

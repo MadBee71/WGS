@@ -25,6 +25,8 @@ public class CS2Plugin : GamePluginBase, IWorkshopPlugin, IA2SQueryPlugin
     public override string SourceModGameDir => "game/csgo";
 
         public override string  EngineFamily                                     => SourceRcon.Family;
+        // CS2 has no classic "stats" reply (FPS column) - no tick rate over RCON.
+        public override IReadOnlyList<string> GetTickRateCommands(GameServer server) => [];
     public override string? GetKickCommand(string p)                         => SourceRcon.Kick(p);
     public override string? GetKickCommand(string p, string reason)          => SourceRcon.Kick(p, reason);
     public override string? GetBanCommand(string p)                          => SourceRcon.Ban(p);

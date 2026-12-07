@@ -17,6 +17,10 @@ public class WgsUser
     public bool      IsEnabled  { get; set; } = true;
     public DateTime? LastLogin  { get; set; }
 
+    /// <summary>Dashboard sign-in also asks for a code from an authenticator app.</summary>
+    public bool      TwoFactorEnabled { get; set; }
+    public string    TwoFactorLabel => TwoFactorEnabled ? "2FA on" : "2FA off";
+
     // Empty = unrestricted (sees/controls every server, subject to Role as before). Non-empty =
     // this user only sees and can act on these specific server IDs, regardless of Role.
     public List<string> AllowedServerIds { get; set; } = [];
@@ -44,6 +48,8 @@ public class AuditEntry
     public DateTime Timestamp  { get; set; }
     public string   TimestampText => Timestamp.ToLocalTime().ToString("dd.MM.yyyy HH:mm:ss");
 }
+
+public enum LoginOutcome { Ok, BadCredentials, NeedCode, BadCode }
 
 public class UserService
 {
@@ -108,6 +114,23 @@ public class UserService
         }
         catch { }
 
+        // Migration: two-factor sign-in (authenticator app). Empty secret = 2FA off. last_step stops a
+        // code from being used twice.
+        try
+        {
+            using var alt3 = db.CreateCommand();
+            alt3.CommandText = "ALTER TABLE users ADD COLUMN totp_secret TEXT NOT NULL DEFAULT ''";
+            alt3.ExecuteNonQuery();
+        }
+        catch { }
+        try
+        {
+            using var alt4 = db.CreateCommand();
+            alt4.CommandText = "ALTER TABLE users ADD COLUMN totp_last_step INTEGER NOT NULL DEFAULT 0";
+            alt4.ExecuteNonQuery();
+        }
+        catch { }
+
         using var count = db.CreateCommand();
         count.CommandText = "SELECT COUNT(*) FROM users";
         var n = (long)(count.ExecuteScalar() ?? 0L);
@@ -125,7 +148,7 @@ public class UserService
         {
             using var db  = OpenDb();
             using var cmd = db.CreateCommand();
-            cmd.CommandText = "SELECT id, username, role, token, is_enabled, last_login, allowed_server_ids FROM users ORDER BY id";
+            cmd.CommandText = "SELECT id, username, role, token, is_enabled, last_login, allowed_server_ids, totp_secret FROM users ORDER BY id";
             using var r = cmd.ExecuteReader();
             var list = new List<WgsUser>();
             while (r.Read())
@@ -138,6 +161,7 @@ public class UserService
                     IsEnabled = r.GetInt32(4) != 0,
                     LastLogin = r.IsDBNull(5) ? null : DateTime.Parse(r.GetString(5)),
                     AllowedServerIds = r.IsDBNull(6) ? [] : ParseAllowedServerIds(r.GetString(6)),
+                    TwoFactorEnabled = !r.IsDBNull(7) && r.GetString(7).Length > 0,
                 });
             return list;
         }
@@ -156,7 +180,7 @@ public class UserService
             using (var db  = OpenDb())
             using (var cmd = db.CreateCommand())
             {
-                cmd.CommandText = "SELECT id, username, role, token, is_enabled, last_login, allowed_server_ids FROM users WHERE token=$t AND is_enabled=1";
+                cmd.CommandText = "SELECT id, username, role, token, is_enabled, last_login, allowed_server_ids, totp_secret FROM users WHERE token=$t AND is_enabled=1";
                 cmd.Parameters.AddWithValue("$t", token);
                 using var r = cmd.ExecuteReader();
                 if (!r.Read()) return false;
@@ -169,60 +193,172 @@ public class UserService
                     IsEnabled = true,
                     LastLogin = r.IsDBNull(5) ? null : DateTime.Parse(r.GetString(5)),
                     AllowedServerIds = r.IsDBNull(6) ? [] : ParseAllowedServerIds(r.GetString(6)),
+                    TwoFactorEnabled = !r.IsDBNull(7) && r.GetString(7).Length > 0,
                 };
             }
         }
         catch { return false; }
 
-        RecordLogin(user.Id, user.Username, "token");
+        // The dashboard sends the token with every request (every 5 seconds while it is open), so
+        // recording each one filled the audit log with "login token" rows and pushed everything else
+        // out of view. A token sign-in is recorded once per hour per user instead.
+        var now = DateTime.UtcNow;
+        bool record;
+        lock (_lastTokenRecord)
+        {
+            record = !_lastTokenRecord.TryGetValue(user.Id, out var last) || now - last > TimeSpan.FromHours(1);
+            if (record) _lastTokenRecord[user.Id] = now;
+        }
+        if (record) RecordLogin(user.Id, user.Username, "token");
         return true;
     }
+
+    private readonly Dictionary<int, DateTime> _lastTokenRecord = new();
 
     public bool ValidatePassword(string username, string password, out WgsUser? user)
     {
         user = null;
         if (!_available) return false;
-        // Audit/RecordLogin open their own SqliteConnection — must happen only after the reader
-        // and connection below are fully disposed, never while a read is still in flight on
-        // another connection to the same file (found via the new /api/login route hanging on a
-        // failed login: this path had never been exercised before, since password login had
-        // nothing wired up to call it until now).
-        bool loginFailed = false;
-        try
-        {
-            using (var db  = OpenDb())
-            using (var cmd = db.CreateCommand())
-            {
-                cmd.CommandText = "SELECT id, username, role, token, is_enabled, password_hash, last_login, allowed_server_ids FROM users WHERE username=$u AND is_enabled=1";
-                cmd.Parameters.AddWithValue("$u", username);
-                using var r = cmd.ExecuteReader();
-                if (!r.Read()) { loginFailed = true; }
-                else
-                {
-                    var hash = r.GetString(5);
-                    if (!VerifyPassword(password, hash)) { loginFailed = true; }
-                    else
-                    {
-                        user = new WgsUser
-                        {
-                            Id        = r.GetInt32(0),
-                            Username  = r.GetString(1),
-                            Role      = Enum.TryParse<UserRole>(r.GetString(2), out var role) ? role : UserRole.Viewer,
-                            Token     = r.GetString(3),
-                            IsEnabled = true,
-                            LastLogin = r.IsDBNull(6) ? null : DateTime.Parse(r.GetString(6)),
-                            AllowedServerIds = r.IsDBNull(7) ? [] : ParseAllowedServerIds(r.GetString(7)),
-                        };
-                    }
-                }
-            }
-        }
-        catch (Exception ex) { Debug.WriteLine($"[UserService] ValidatePassword error for '{username}': {ex.Message}"); return false; } // #5
-
-        if (loginFailed) { WriteAudit(username, "login_fail", "bad password"); return false; }
-        if (user == null) return false;
+        var found = CheckPassword(username, password, out _, out _);
+        if (found == null) { WriteAudit(username, "login_fail", "bad password"); return false; }
+        user = found;
         RecordLogin(user.Id, user.Username, "password");
         return true;
+    }
+
+    /// <summary>
+    /// Dashboard sign-in: password, then — when the account has two-factor sign-in on — a code from
+    /// the authenticator app. <paramref name="address"/> only goes into the audit log.
+    /// </summary>
+    public LoginOutcome Login(string username, string password, string? code, string address, out WgsUser? user,
+                              bool recordLogin = true)
+    {
+        user = null;
+        if (!_available) return LoginOutcome.BadCredentials;
+        var found = CheckPassword(username, password, out var secret, out var lastStep);
+        if (found == null)
+        {
+            WriteAudit(username, "login_fail", $"bad password from {address}");
+            return LoginOutcome.BadCredentials;
+        }
+        if (secret.Length > 0)
+        {
+            if (string.IsNullOrWhiteSpace(code)) return LoginOutcome.NeedCode;
+            var step = Totp.Verify(secret, code, lastStep);
+            if (step == null)
+            {
+                WriteAudit(username, "login_fail", $"wrong 2FA code from {address}");
+                return LoginOutcome.BadCode;
+            }
+            SaveLastStep(found.Id, step.Value);
+        }
+        user = found;
+        if (recordLogin)
+            RecordLogin(user.Id, user.Username, (secret.Length > 0 ? "password + 2FA" : "password") + $" from {address}");
+        return LoginOutcome.Ok;
+    }
+
+    /// <summary>True when the password is right. Writes nothing (used to confirm account changes).</summary>
+    public bool PasswordMatches(string username, string password) =>
+        _available && CheckPassword(username, password, out _, out _) != null;
+
+    // Checks a username + password without writing anything (no audit row, no last-login update).
+    // The reader and connection are disposed before the caller writes: a second connection writing
+    // while a read is still open on the same file can hang (found when /api/login was first wired up).
+    private WgsUser? CheckPassword(string username, string password, out string totpSecret, out long totpLastStep)
+    {
+        totpSecret = ""; totpLastStep = 0;
+        try
+        {
+            using var db  = OpenDb();
+            using var cmd = db.CreateCommand();
+            cmd.CommandText = "SELECT id, username, role, token, is_enabled, password_hash, last_login, allowed_server_ids, totp_secret, totp_last_step FROM users WHERE username=$u AND is_enabled=1";
+            cmd.Parameters.AddWithValue("$u", username);
+            using var r = cmd.ExecuteReader();
+            if (!r.Read() || !VerifyPassword(password, r.GetString(5))) return null;
+            totpSecret   = r.IsDBNull(8) ? "" : r.GetString(8);
+            totpLastStep = r.IsDBNull(9) ? 0 : r.GetInt64(9);
+            return new WgsUser
+            {
+                Id        = r.GetInt32(0),
+                Username  = r.GetString(1),
+                Role      = Enum.TryParse<UserRole>(r.GetString(2), out var role) ? role : UserRole.Viewer,
+                Token     = r.GetString(3),
+                IsEnabled = true,
+                LastLogin = r.IsDBNull(6) ? null : DateTime.Parse(r.GetString(6)),
+                AllowedServerIds = r.IsDBNull(7) ? [] : ParseAllowedServerIds(r.GetString(7)),
+                TwoFactorEnabled = totpSecret.Length > 0,
+            };
+        }
+        catch (Exception ex) { Debug.WriteLine($"[UserService] CheckPassword error for '{username}': {ex.Message}"); return null; } // #5
+    }
+
+    private void SaveLastStep(int userId, long step)
+    {
+        try
+        {
+            using var db  = OpenDb();
+            using var cmd = db.CreateCommand();
+            cmd.CommandText = "UPDATE users SET totp_last_step=$s WHERE id=$id";
+            cmd.Parameters.AddWithValue("$s",  step);
+            cmd.Parameters.AddWithValue("$id", userId);
+            cmd.ExecuteNonQuery();
+        }
+        catch { }
+    }
+
+    // ── Two-factor sign-in ────────────────────────────────────────────────────
+
+    // Secrets handed out by BeginTwoFactorSetup and not yet confirmed with a code. Kept in memory only:
+    // nothing changes for the account until the user proves their app shows the right codes.
+    private readonly Dictionary<int, string> _pendingTotp = new();
+
+    /// <summary>A new secret for the user to add to their authenticator app; confirmed with <see cref="EnableTwoFactor"/>.</summary>
+    public string BeginTwoFactorSetup(int userId)
+    {
+        var secret = Totp.NewSecret();
+        lock (_pendingTotp) _pendingTotp[userId] = secret;
+        return secret;
+    }
+
+    /// <summary>Turns two-factor sign-in on when <paramref name="code"/> matches the pending secret.</summary>
+    public bool EnableTwoFactor(int userId, string code, string changedBy)
+    {
+        string? secret;
+        lock (_pendingTotp) _pendingTotp.TryGetValue(userId, out secret);
+        if (secret == null) return false;
+        var step = Totp.Verify(secret, code);
+        if (step == null) return false;
+        try
+        {
+            using var db  = OpenDb();
+            using var cmd = db.CreateCommand();
+            cmd.CommandText = "UPDATE users SET totp_secret=$s, totp_last_step=$st WHERE id=$id";
+            cmd.Parameters.AddWithValue("$s",  secret);
+            cmd.Parameters.AddWithValue("$st", step.Value);
+            cmd.Parameters.AddWithValue("$id", userId);
+            if (cmd.ExecuteNonQuery() != 1) return false;
+            WriteAudit(changedBy, "2fa_on", $"user={GetUsername(userId)}", db);
+        }
+        catch { return false; }
+        lock (_pendingTotp) _pendingTotp.Remove(userId);
+        return true;
+    }
+
+    /// <summary>Turns two-factor sign-in off (the user lost their phone, or asked for it in the dashboard).</summary>
+    public void DisableTwoFactor(int userId, string changedBy)
+    {
+        if (!_available) return;
+        try
+        {
+            using var db  = OpenDb();
+            using var cmd = db.CreateCommand();
+            cmd.CommandText = "UPDATE users SET totp_secret='', totp_last_step=0 WHERE id=$id";
+            cmd.Parameters.AddWithValue("$id", userId);
+            cmd.ExecuteNonQuery();
+            WriteAudit(changedBy, "2fa_off", $"user={GetUsername(userId)}", db);
+        }
+        catch { }
     }
 
     private void RecordLogin(int userId, string username, string method)
@@ -364,7 +500,9 @@ public class UserService
     }
 
     /// <summary>Returns true when the built-in admin account still has the default "admin" password.</summary>
-    public bool IsAdminPasswordDefault() => _available && ValidatePassword("admin", "admin", out _);
+    // Checks without writing: the Settings page runs this on every WGS start, and it used to add a
+    // "login" or "login_fail" row to the audit log each time.
+    public bool IsAdminPasswordDefault() => _available && CheckPassword("admin", "admin", out _, out _) != null;
 
     // ── Audit log ─────────────────────────────────────────────────────────────
 

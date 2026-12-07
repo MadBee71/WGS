@@ -25,8 +25,10 @@ public static class PluginCompilerService
             return (null, "Could not locate .NET runtime assemblies. Make sure .NET 10 Desktop Runtime is installed.");
 
         var syntaxTree  = CSharpSyntaxTree.ParseText(source);
+        // A name of its own for every compile: loading a second assembly with the same name (a plugin imported
+        // again, or updated, in the same session) fails with "Assembly with same name is already loaded".
         var compilation = CSharpCompilation.Create(
-            assemblyName: Path.GetFileNameWithoutExtension(csFilePath),
+            assemblyName: $"{Path.GetFileNameWithoutExtension(csFilePath)}_{Guid.NewGuid():N}",
             syntaxTrees: [syntaxTree],
             references: references,
             options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary,

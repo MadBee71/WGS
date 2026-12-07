@@ -665,7 +665,8 @@ public class DiscordBotService : IDisposable
 
             await AckInteractionAsync(id, token, $"⏳ Starting **{serverName}**... give it a minute, then connect normally.", ct);
             if (server != null)
-                await (StartServer?.Invoke(server.Id) ?? Task.CompletedTask);
+                using (ServerEventLog.As($"Discord: {InteractionUserName(interaction)}"))
+                    await (StartServer?.Invoke(server.Id) ?? Task.CompletedTask);
             return;
         }
 
@@ -691,6 +692,7 @@ public class DiscordBotService : IDisposable
             await AckInteractionAsync(id, token, $"{label} **{serverName}**...", ct);
             if (server == null) return;
 
+            using var actor = ServerEventLog.As($"Discord: {InteractionUserName(interaction)}");
             Task action = verb switch
             {
                 "start"   => StartServer?.Invoke(server.Id)   ?? Task.CompletedTask,
@@ -703,6 +705,14 @@ public class DiscordBotService : IDisposable
             await action;
             return;
         }
+    }
+
+    private static string InteractionUserName(JObject interaction)
+    {
+        var u = interaction["member"]?["user"] ?? interaction["user"];
+        var name = u?["global_name"]?.ToString();
+        if (string.IsNullOrWhiteSpace(name)) name = u?["username"]?.ToString();
+        return string.IsNullOrWhiteSpace(name) ? "unknown user" : name;
     }
 
     private static string InteractionUserId(JObject interaction) =>

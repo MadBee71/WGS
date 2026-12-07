@@ -32,6 +32,9 @@ public interface IServerBackend
     /// ServerViewModel.InstallAsync (ServerViewModel.cs:630-668) including the FiveM/RedM
     /// build-channel decision — see BuildChannelChoice below for how that's surfaced remotely.</summary>
     Task InstallAsync(GameServer server, IProgress<string>? log = null);
+    /// <summary>Update that also checks every game file against Steam and re-downloads missing or changed ones
+    /// (SteamCMD "validate"). Only for games installed through SteamCMD.</summary>
+    Task ValidateAsync(GameServer server, IProgress<string>? log = null);
     /// <summary>Result of a running install/update op that needs the user to pick a build
     /// channel (FiveM/RedM today — see ServerViewModel.cs:767-780). Local backend can just show
     /// the dialog synchronously and return the choice; Remote backend must expose this as a
@@ -51,7 +54,18 @@ public interface IServerBackend
     // ── Backups ──────────────────────────────────────────────────────────────
     Task<BackupEntry> CreateBackupAsync(GameServer server);
     Task<List<BackupEntry>> GetBackupsAsync(GameServer server);
+
+    // ── History ──────────────────────────────────────────────────────────────
+    /// <summary>The server's history (ServerEventLog), newest first — read where the servers run.</summary>
+    Task<List<ServerEvent>> GetServerEventsAsync(string serverId, int max = 300);
+
+    /// <summary>Tick rate / server FPS from the game's own HTTP API (ITickRateApiPlugin); null when the game has
+    /// none or did not answer. RCON-based readings are read client-side like the player list.</summary>
+    Task<Games.TickRate?> GetTickRateAsync(GameServer server);
     Task RestoreBackupAsync(GameServer server, string fileName);
+    /// <summary>Fills a newly created server (<paramref name="target"/>) from a backup of <paramref name="source"/>:
+    /// downloads the game first when the backup holds only the saves, then restores the backup into it.</summary>
+    Task RestoreBackupAsNewAsync(GameServer source, string fileName, GameServer target, IProgress<string>? log = null);
     Task DeleteBackupAsync(GameServer server, string fileName);
     Task<List<BackupEntry>> CleanupBackupsAsync(GameServer server); // returns what was deleted
 

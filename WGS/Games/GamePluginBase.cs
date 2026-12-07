@@ -182,6 +182,28 @@ public abstract class GamePluginBase : IGamePlugin
         _                    => null, // no known broadcast syntax for this engine family
     };
 
+    // Tick rate over RCON, by engine family. Formats: see TickRateParsers. CS2 and Insurgency: Sandstorm use the Source
+    // RCON family but have no "stats" reply in the classic layout, so they turn it off.
+    public virtual IReadOnlyList<string> GetTickRateCommands(GameServer server) => EngineFamily switch
+    {
+        SourceRcon.Family    => ["stats"],
+        RustRcon.Family      => ["serverinfo"],
+        MinecraftRcon.Family => ["tick query", "tps"],   // vanilla 1.20.3+ (also Paper/Spigot); older Paper/Spigot: tps
+        _                    => [],
+    };
+
+    public virtual TickRate? ParseTickRateLogLine(string line) => null;
+    public virtual bool HasLogTickRate => false;
+
+    public virtual TickRate? ParseTickRate(string command, string reply) => command switch
+    {
+        "stats"      => TickRateParsers.SourceStats(reply),
+        "serverinfo" => TickRateParsers.RustServerInfo(reply),
+        "tick query" => TickRateParsers.MinecraftTickQuery(reply),
+        "tps"        => TickRateParsers.MinecraftTps(reply),
+        _            => null,
+    };
+
     public override string ToString() => $"{GameName}  ({Category})";
 
     /// <summary>Writes content to path only if the file does not yet exist.</summary>

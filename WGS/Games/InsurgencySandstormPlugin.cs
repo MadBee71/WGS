@@ -23,6 +23,8 @@ public class InsurgencySandstormPlugin : GamePluginBase, IWorkshopPlugin, IA2SQu
     public override bool   HasRcon         => true;
 
         public override string  EngineFamily                                     => SourceRcon.Family;
+        // Insurgency: Sandstorm has no classic "stats" reply (FPS column) - no tick rate over RCON.
+        public override IReadOnlyList<string> GetTickRateCommands(GameServer server) => [];
     public override string? GetKickCommand(string p)                         => SourceRcon.Kick(p);
     public override string? GetKickCommand(string p, string reason)          => SourceRcon.Kick(p, reason);
     public override string? GetBanCommand(string p)                          => SourceRcon.Ban(p);

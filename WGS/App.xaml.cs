@@ -90,6 +90,11 @@ public partial class App : System.Windows.Application
         // (Add Server, etc.) the moment WGS was restarted.
         Games.GameRegistry.LoadCustomPlugins(ViewModels.PluginCreatorViewModel.PluginsPath);
 
+        // Community plugins and plugins imported from a .cs file (WGS_Data\plugins) — before the servers are read,
+        // so a server made with one finds its game.
+        foreach (var problem in WGS.Services.CommunityPluginService.LoadAll(WGS.Services.ConfigService.DataFolder))
+            WriteLog("PLUGIN: " + problem);
+
         // UI thread exceptions
         DispatcherUnhandledException += (_, ex) =>
         {
@@ -118,6 +123,9 @@ public partial class App : System.Windows.Application
 
         // Load saved language
         var config = Services.GetRequiredService<ConfigService>();
+        // Colour theme first: it must be in place before any window or dialog picks up the colours
+        try { WGS.Services.ThemeService.Apply(config.Theme); }
+        catch (Exception ex) { WriteLog("THEME: " + ex.Message); }
         LocalizationService.Instance.Load(config);
 
         // One-time prompt after WGS's data folder was auto-migrated from %AppData% to next to

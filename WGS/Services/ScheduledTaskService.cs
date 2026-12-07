@@ -2,7 +2,7 @@ using Newtonsoft.Json;
 
 namespace WGS.Services;
 
-public enum ScheduledActionType { Restart, Stop, Start, Backup, Update, QuickCommand, Wipe, WipeMap, Broadcast }
+public enum ScheduledActionType { Restart, Stop, Start, Backup, Update, QuickCommand, Wipe, WipeMap, Broadcast, CleanOldFiles }
 public enum ScheduleFrequency   { Once, Daily, Weekly, Interval }
 
 public class ScheduledTask
@@ -16,7 +16,8 @@ public class ScheduledTask
     public DayOfWeek           DayOfWeek { get; set; }
     /// <summary>Used when Frequency == Interval — repeat every N minutes.</summary>
     public int    IntervalMinutes { get; set; } = 60;
-    /// <summary>Console command to send when Action == QuickCommand.</summary>
+    /// <summary>Console command to send when Action == QuickCommand; the message when Broadcast; the age in days
+    /// when CleanOldFiles.</summary>
     public string Command     { get; set; } = string.Empty;
     public bool   IsEnabled   { get; set; } = true;
     public DateTime? LastRun  { get; set; }
@@ -33,8 +34,12 @@ public class ScheduledTask
         ScheduledActionType.Wipe         => "Wipe (full)",
         ScheduledActionType.WipeMap      => "Wipe (map only)",
         ScheduledActionType.Broadcast    => $"Broadcast: {Command}",
+        ScheduledActionType.CleanOldFiles => $"Clean up old logs & crash files (older than {CleanupDays} days)",
         _ => Action.ToString()
     };
+
+    /// <summary>CleanOldFiles: files last changed longer ago than this are removed.</summary>
+    public int CleanupDays => int.TryParse(Command, out var d) && d > 0 ? d : ServerHygieneService.DefaultCleanupDays;
 
     public string FrequencyText => Frequency switch
     {
@@ -54,6 +59,7 @@ public class ScheduledTaskService : IDisposable
     private readonly ServerManagerService _manager;
     private readonly BackupService _backup;
     private readonly NotificationService _notifications;
+    private readonly ServerHygieneService _hygiene = new();
     private readonly System.Timers.Timer _timer;
     private readonly object _lock = new();
     private List<ScheduledTask> _tasks = [];
@@ -86,6 +92,11 @@ public class ScheduledTaskService : IDisposable
         _file          = System.IO.Path.Combine(config.AppDataPath, "scheduled_tasks.json");
 
         Load();
+        TaskExecuted += (task, result) =>
+        {
+            var name = GetServer(task.ServerId)?.DisplayName ?? task.ServerName;
+            ServerEventLog.Write(task.ServerId, name, "Scheduled task", $"{task.ActionText} — {result}", "schedule");
+        };
         _timer = new System.Timers.Timer(30_000); // check every 30s
         _timer.Elapsed += async (_, _) => await CheckTasksAsync();
         _timer.Start();
@@ -184,6 +195,9 @@ public class ScheduledTaskService : IDisposable
         var server = GetServer(task.ServerId);
         if (server == null) return;
 
+        // Everything this task sets off (stop, start, backup...) is credited to the schedule in the server history.
+        var label = task.ActionText.Length > 60 ? task.ActionText[..57] + "..." : task.ActionText;
+        using var actor = ServerEventLog.As($"schedule: {label}");
         try
         {
             switch (task.Action)
@@ -223,6 +237,14 @@ public class ScheduledTaskService : IDisposable
                         return;
                     }
                     break;
+                case ScheduledActionType.CleanOldFiles:
+                {
+                    // Runs while the server is up too: the log a running server writes is recent (and locked),
+                    // so it is never old enough to go, and locked files are skipped.
+                    var r = await Task.Run(() => _hygiene.CleanOldFiles(server, task.CleanupDays));
+                    TaskExecuted?.Invoke(task, r.Summary);
+                    return;
+                }
                 case ScheduledActionType.Broadcast:
                     if (!string.IsNullOrWhiteSpace(task.Command))
                     {

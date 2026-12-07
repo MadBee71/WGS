@@ -58,7 +58,7 @@
         <avalon:TextEditor x:Name="Editor" Grid.Row="1"
                            Background="{StaticResource BgDeepBrush}"
                            Foreground="{StaticResource TextPrimaryBrush}"
-                           LineNumbersForeground="#6E7681"
+                           LineNumbersForeground="{StaticResource TextDimBrush}"
                            FontFamily="Cascadia Mono, Consolas, Courier New" FontSize="13"
                            ShowLineNumbers="True" WordWrap="False"
                            HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto"

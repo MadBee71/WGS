@@ -159,7 +159,11 @@ public class LocalServerBackend : IServerBackend
     // via RegisterBuildChannelChoice and waits for the choice through the web dashboard/API — see
     // InstallFromManualDownloadAsync below.
 
-    public async Task InstallAsync(GameServer server, IProgress<string>? log = null)
+    public Task InstallAsync(GameServer server, IProgress<string>? log = null) => InstallAsync(server, log, validate: false);
+
+    public Task ValidateAsync(GameServer server, IProgress<string>? log = null) => InstallAsync(server, log, validate: true);
+
+    private async Task InstallAsync(GameServer server, IProgress<string>? log, bool validate)
     {
         var plugin = GameRegistry.Get(server.GameId);
         if (plugin == null) return;
@@ -168,6 +172,37 @@ public class LocalServerBackend : IServerBackend
             log?.Report("[WGS] " + ended);
             return;
         }
+
+        // Server history: every finished install path reports InstallDone, every failed one sets Error.
+        // Anything else (no Steam login, build choice cancelled, manual install needed) changed nothing.
+        var watch = new InstallLogWatch(log);
+        log = watch;
+        var wasInstalled = server.Status != ServerStatus.NotInstalled;
+        try { await InstallCoreAsync(server, plugin, log, validate); }
+        finally
+        {
+            var what = validate ? "Validate" : wasInstalled ? "Update" : "Install";
+            if (watch.Done)
+                ServerEventLog.Write(server, validate ? "Validated" : wasInstalled ? "Updated" : "Installed");
+            else if (server.Status == ServerStatus.Error || watch.LastError != null)
+                ServerEventLog.Write(server, what + " failed", watch.LastError ?? "");
+        }
+    }
+
+    private sealed class InstallLogWatch(IProgress<string>? inner) : IProgress<string>
+    {
+        public bool Done { get; private set; }
+        public string? LastError { get; private set; }
+        public void Report(string value)
+        {
+            if (value.Contains(LocalizationService.Instance.InstallDone)) Done = true;
+            else if (value.StartsWith("[ERR]")) LastError = value[5..].Trim();
+            inner?.Report(value);
+        }
+    }
+
+    private async Task InstallCoreAsync(GameServer server, IGamePlugin plugin, IProgress<string>? log, bool validate)
+    {
 
         var wasRunning = server.Status == ServerStatus.Running;
         if (wasRunning)
@@ -179,9 +214,12 @@ public class LocalServerBackend : IServerBackend
         try
         {
             if (plugin.SteamAppId <= 0)
+            {
+                if (validate) log?.Report("[WGS] Validate needs a game installed through Steam — running a normal update instead.");
                 await InstallFromManualDownloadAsync(server, plugin, log);
+            }
             else
-                await InstallViaSteamCmdAsync(server, plugin, log);
+                await InstallViaSteamCmdAsync(server, plugin, log, validate);
         }
         finally
         {
@@ -194,7 +232,7 @@ public class LocalServerBackend : IServerBackend
         }
     }
 
-    private async Task InstallViaSteamCmdAsync(GameServer server, IGamePlugin plugin, IProgress<string>? log)
+    private async Task InstallViaSteamCmdAsync(GameServer server, IGamePlugin plugin, IProgress<string>? log, bool validate = false)
     {
         string? login = null, password = null;
         if (plugin.RequiresSteamLogin)
@@ -210,6 +248,7 @@ public class LocalServerBackend : IServerBackend
 
         server.Status = ServerStatus.Installing;
         log?.Report($"[WGS] {LocalizationService.Instance.InstallingText} {plugin.GameName}...");
+        if (validate) log?.Report("[WGS] Validating: every game file is checked against Steam; missing or changed files are downloaded again. This takes longer than a normal update.");
 
         // NOTE: faithfully preserved from ServerViewModel.InstallViaSteamCmdAsync — this check
         // runs right after Status was just set to Installing above, so "!= NotInstalled" is
@@ -229,7 +268,7 @@ public class LocalServerBackend : IServerBackend
         {
             var branch = server.GameSpecificSettings.TryGetValue("steamBranch", out var b) && !string.IsNullOrWhiteSpace(b)
                 ? b : plugin.SteamBranch;
-            await _steamCmd.InstallOrUpdateAsync(server.Id, plugin.SteamAppId, server.InstallPath, login, password, branch, branch == plugin.SteamBranch ? plugin.SteamBranchPassword : null);
+            await _steamCmd.InstallOrUpdateAsync(server.Id, plugin.SteamAppId, server.InstallPath, login, password, branch, branch == plugin.SteamBranch ? plugin.SteamBranchPassword : null, validate);
             var isUpdate = server.Status != ServerStatus.NotInstalled;
             if (isUpdate)
                 await plugin.PostUpdateAsync(server, msg => log?.Report(msg));
@@ -462,6 +501,17 @@ public class LocalServerBackend : IServerBackend
 
     public Task<List<BackupEntry>> GetBackupsAsync(GameServer server) => Task.FromResult(_backup.GetBackupsForServer(server));
 
+    public Task<List<ServerEvent>> GetServerEventsAsync(string serverId, int max = 300) =>
+        Task.Run(() => ServerEventLog.Read(serverId, max));
+
+    public async Task<Games.TickRate?> GetTickRateAsync(GameServer server)
+    {
+        if (server.Status != ServerStatus.Running) return null;
+        if (Games.GameRegistry.Get(server.GameId) is not Games.ITickRateApiPlugin api) return _manager.GetLogTickRate(server.Id);
+        try { return await api.GetTickRateAsync(server) ?? _manager.GetLogTickRate(server.Id); }
+        catch { return _manager.GetLogTickRate(server.Id); }
+    }
+
     /// <summary>
     /// FIX (caught in review): <paramref name="fileName"/> is a bare filename, not a full path —
     /// matching the established wire convention already used by MainViewModel's WebApiService
@@ -487,6 +537,31 @@ public class LocalServerBackend : IServerBackend
         var path = ResolveBackupPath(server, fileName);
         if (!File.Exists(path)) throw new FileNotFoundException("Backup file not found", path);
         await _backup.RestoreBackupAsync(server, path);
+    }
+
+    public async Task RestoreBackupAsNewAsync(GameServer source, string fileName, GameServer target, IProgress<string>? log = null)
+    {
+        var plugin = GameRegistry.Get(source.GameId) ?? throw new InvalidOperationException("Unknown game: " + source.GameId);
+        var path = ResolveBackupPath(source, fileName);
+        if (!File.Exists(path)) throw new FileNotFoundException("Backup file not found", path);
+        if (_backup.SharedLocationEntries(source, path).Count > 0)
+            throw new InvalidOperationException(BackupService.SharedLocationMessage);
+
+        // A backup of the whole server folder already holds the game; a saves-only backup needs the game first.
+        bool hasGame = _backup.BackupContainsFile(source, path, plugin.GetExecutable(source));
+        if (!hasGame)
+        {
+            log?.Report("[Restore] The backup holds the saves only — downloading the game first.");
+            await InstallAsync(target, log);
+            if (target.Status == ServerStatus.NotInstalled || !File.Exists(Path.Combine(target.InstallPath, plugin.GetExecutable(target))))
+                throw new InvalidOperationException("The game could not be installed, so the backup was not restored. See the messages above.");
+        }
+        log?.Report($"[Restore] Restoring {Path.GetFileName(path)} into {target.InstallPath} ...");
+        Directory.CreateDirectory(target.InstallPath);
+        await _backup.RestoreBackupToAsync(source, path, target);
+        target.Status = ServerStatus.Stopped;
+        log?.Report("[Restore] Done. The new server has its own ports; if the game keeps ports in its own settings files, "
+                    + "check them before running both servers at the same time.");
     }
 
     public Task DeleteBackupAsync(GameServer server, string fileName)

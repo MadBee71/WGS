@@ -84,7 +84,7 @@
                                         <Ellipse Grid.Column="0" Width="10" Height="10" Margin="0,0,10,0" VerticalAlignment="Center">
                                             <Ellipse.Style>
                                                 <Style TargetType="Ellipse">
-                                                    <Setter Property="Fill" Value="#8B949E"/>
+                                                    <Setter Property="Fill" Value="{StaticResource TextSecondaryBrush}"/>
                                                     <Style.Triggers>
                                                         <DataTrigger Binding="{Binding IsOnline}" Value="True">
                                                             <Setter Property="Fill" Value="#3FB950"/>
@@ -129,7 +129,7 @@
                                                                 <Ellipse Width="8" Height="8" Margin="0,0,7,0" VerticalAlignment="Center">
                                                                     <Ellipse.Style>
                                                                         <Style TargetType="Ellipse">
-                                                                            <Setter Property="Fill" Value="#8B949E"/>
+                                                                            <Setter Property="Fill" Value="{StaticResource TextSecondaryBrush}"/>
                                                                             <Style.Triggers>
                                                                                 <DataTrigger Binding="{Binding Status}" Value="Running">
                                                                                     <Setter Property="Fill" Value="#3FB950"/>
@@ -141,10 +141,10 @@
                                                                                     <Setter Property="Fill" Value="#D29922"/>
                                                                                 </DataTrigger>
                                                                                 <DataTrigger Binding="{Binding Status}" Value="Installing">
-                                                                                    <Setter Property="Fill" Value="#58A6FF"/>
+                                                                                    <Setter Property="Fill" Value="{StaticResource AccentBlueBrush}"/>
                                                                                 </DataTrigger>
                                                                                 <DataTrigger Binding="{Binding Status}" Value="Updating">
-                                                                                    <Setter Property="Fill" Value="#58A6FF"/>
+                                                                                    <Setter Property="Fill" Value="{StaticResource AccentBlueBrush}"/>
                                                                                 </DataTrigger>
                                                                                 <DataTrigger Binding="{Binding Status}" Value="Error">
                                                                                     <Setter Property="Fill" Value="#F85149"/>

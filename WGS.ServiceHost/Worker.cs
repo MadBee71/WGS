@@ -32,6 +32,17 @@ public class Worker(ILogger<Worker> logger) : BackgroundService
         logger.LogInformation("WGS.ServiceHost starting");
 
         var config       = new ConfigService();
+
+        // Games made in the Plugin Creator (custom_plugins.json) and community / imported plugins (WGS_Data\plugins) -
+        // loaded before anything reads servers.json, the same as the WPF app does at start, so their servers find their game.
+        try { WGS.Games.GameRegistry.LoadCustomPlugins(Path.Combine(AppContext.BaseDirectory, "custom_plugins.json")); }
+        catch (Exception ex) { logger.LogWarning("Custom games could not be loaded: {Error}", ex.Message); }
+        try
+        {
+            foreach (var problem in CommunityPluginService.LoadAll(ConfigService.DataFolder))
+                logger.LogWarning("Plugin not loaded: {Problem}", problem);
+        }
+        catch (Exception ex) { logger.LogWarning("Plugins could not be loaded: {Error}", ex.Message); }
         var network      = new NetworkMonitorService();
         var manager      = new ServerManagerService(config, network);
         _manager = manager;
@@ -224,6 +235,7 @@ public class Worker(ILogger<Worker> logger) : BackgroundService
         // ── Pre-existing delegate surface ───────────────────────────────────────────────────
         // servers.json only holds settings: Status/CurrentPlayers are live state on the manager's instances. Listing the freshly
         // loaded objects as-is showed every server as "NotInstalled" with 0 players, running or not.
+        webApi.GetTickRate   = s => backend.GetTickRateAsync(s);
         webApi.GetServers    = () => config.LoadServers().Select(s =>
         {
             var live = manager.GetServer(s.Id);
@@ -236,6 +248,14 @@ public class Worker(ILogger<Worker> logger) : BackgroundService
         webApi.KillServer    = id => backend.KillAsync(FindServer(id)!);
         webApi.RestartServer = async id => { var s = FindServer(id)!; await backend.StopAsync(s); await Task.Delay(3000); await backend.StartAsync(s); };
         webApi.UpdateServer  = id => backend.InstallAsync(FindServer(id)!);
+        webApi.ValidateServer = id => backend.ValidateAsync(FindServer(id)!);
+        webApi.RestoreBackupAsNew = async (sourceId, fileName, targetId) =>
+        {
+            var src = FindServer(sourceId); var dst = FindServer(targetId);
+            if (src == null || dst == null) return "Server not found";
+            try { await backend.RestoreBackupAsNewAsync(src, fileName, dst); return null; }
+            catch (Exception ex) { return ex.Message; }
+        };
         webApi.BackupServer  = async id => { await backend.CreateBackupAsync(FindServer(id)!); };
         webApi.SendCmd       = (id, cmd) => backend.SendConsoleCommandAsync(id, cmd);
         webApi.GetMetrics    = () => metrics.Current;

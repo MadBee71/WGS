@@ -6,7 +6,7 @@ using WGS.Models;
 
 namespace WGS.Games;
 
-public class PalworldPlugin : GamePluginBase, IWorkshopPlugin, IRestPlayersPlugin, IRestCommandPlugin
+public class PalworldPlugin : GamePluginBase, IWorkshopPlugin, IRestPlayersPlugin, IRestCommandPlugin, ITickRateApiPlugin
 {
     public override string GameId          => "palworld";
     public override string GameName        => "Palworld";
@@ -115,6 +115,26 @@ public class PalworldPlugin : GamePluginBase, IWorkshopPlugin, IRestPlayersPlugi
             LastRestApiError = $"{ex.GetType().Name}: {ex.Message} (REST API reachable at {GetRestApiBaseUrl(server)}?)";
             return [];
         }
+    }
+
+    /// <summary>Official REST API: GET /v1/api/metrics -> {"serverfps":57,"serverframetime":16.7671 (ms),...}.
+    /// Failures stay silent: the player poll already reports REST problems.</summary>
+    public async Task<TickRate?> GetTickRateAsync(GameServer server)
+    {
+        try
+        {
+            var req = new HttpRequestMessage(HttpMethod.Get, $"{GetRestApiBaseUrl(server)}/v1/api/metrics");
+            var creds = Convert.ToBase64String(Encoding.UTF8.GetBytes("admin:" + S(server, "adminPassword", "")));
+            req.Headers.Authorization = new AuthenticationHeaderValue("Basic", creds);
+            using var resp = await _http.SendAsync(req);
+            if (!resp.IsSuccessStatusCode) return null;
+            using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
+            if (!doc.RootElement.TryGetProperty("serverfps", out var f) || !f.TryGetDouble(out var fps)) return null;
+            var detail = doc.RootElement.TryGetProperty("serverframetime", out var ft) && ft.TryGetDouble(out var ms)
+                ? $"{ms.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)} ms per frame" : null;
+            return new TickRate(fps, "FPS", null, detail);
+        }
+        catch { return null; }
     }
 
     // ── REST API console commands ───────────────────────────────────────────

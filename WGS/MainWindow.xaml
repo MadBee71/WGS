@@ -162,7 +162,7 @@
                                            Foreground="{StaticResource AccentBlueBrush}" VerticalAlignment="Center"/>
                                 <ComboBox Grid.Column="1" SelectedValue="{Binding SortMode}"
                                           SelectedValuePath="Tag"
-                                          FontSize="11" Width="90" Height="22"
+                                          FontSize="11" Width="90" Height="22" Style="{StaticResource DarkComboBox}" Padding="6,0"
                                           Background="{StaticResource BgSurface2Brush}"
                                           Foreground="{StaticResource TextSecondaryBrush}"
                                           BorderThickness="0">
@@ -282,7 +282,7 @@
                                                Foreground="{StaticResource AccentBlueBrush}" VerticalAlignment="Center"/>
                                     <ComboBox Grid.Column="1" SelectedValue="{Binding SortMode}"
                                               SelectedValuePath="Tag"
-                                              FontSize="11" Width="90" Height="22"
+                                              FontSize="11" Width="90" Height="22" Style="{StaticResource DarkComboBox}" Padding="6,0"
                                               Background="{StaticResource BgSurface2Brush}"
                                               Foreground="{StaticResource TextSecondaryBrush}"
                                               BorderThickness="0">
@@ -384,7 +384,7 @@
             <!-- ══ ADD SERVER DIALOG ══ -->
             <Grid Grid.Row="0" Grid.RowSpan="2" Grid.Column="0" Grid.ColumnSpan="2"
                   Visibility="{Binding ShowAddDialog, Converter={StaticResource BoolToVis}}">
-                <Rectangle Fill="#0D1117" Opacity="0.75"/>
+                <Rectangle Fill="{StaticResource BgDeepBrush}" Opacity="0.75"/>
                 <Border Style="{StaticResource Card}" Width="480" VerticalAlignment="Center"
                         HorizontalAlignment="Center" Padding="28">
                     <StackPanel>
@@ -398,9 +398,9 @@
                                 <DataTemplate>
                                     <StackPanel Orientation="Horizontal" Margin="0,2">
                                         <TextBlock Text="{Binding GameName}" FontWeight="SemiBold"
-                                                   Foreground="#E6EDF3" MinWidth="180"/>
-                                        <Border Background="#21262D" CornerRadius="3" Padding="6,2" Margin="8,0,0,0">
-                                            <TextBlock Text="{Binding Category}" Foreground="#58A6FF" FontSize="11"/>
+                                                   Foreground="{StaticResource TextPrimaryBrush}" MinWidth="180"/>
+                                        <Border Background="{StaticResource BgSurface2Brush}" CornerRadius="3" Padding="6,2" Margin="8,0,0,0">
+                                            <TextBlock Text="{Binding Category}" Foreground="{StaticResource AccentBlueBrush}" FontSize="11"/>
                                         </Border>
                                     </StackPanel>
                                 </DataTemplate>

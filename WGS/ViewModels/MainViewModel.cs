@@ -333,6 +333,7 @@ public partial class MainViewModel : BaseViewModel
 
         // Wire Web API callbacks
         _webApi.GetServers    = () => Servers.Select(v => v.Server);
+        _webApi.GetTickRate   = s => _backend.GetTickRateAsync(s);
         // AsyncRelayCommand.ExecuteAsync monitors task completion and calls
         // ButtonBase.UpdateCanExecute() — a DependencyProperty access that requires the
         // UI thread. Always dispatch through the Dispatcher so WPF never sees a
@@ -369,6 +370,8 @@ public partial class MainViewModel : BaseViewModel
         _webApi.StopServer    = id => DispatchCommand(() => { var vm = FindServer(id); return vm != null ? vm.StopCommand.ExecuteAsync(null)          : Task.CompletedTask; });
         _webApi.RestartServer = id => DispatchCommand(() => { var vm = FindServer(id); return vm != null ? vm.RestartCommand.ExecuteAsync(null)       : Task.CompletedTask; });
         _webApi.UpdateServer  = id => DispatchCommand(() => { var vm = FindServer(id); return vm != null ? vm.UpdateCommand.ExecuteAsync(null)        : Task.CompletedTask; });
+        // From the dashboard / API: no confirmation dialog (the caller already chose Validate).
+        _webApi.ValidateServer = id => DispatchCommand(() => { var vm = FindServer(id); return vm != null ? vm.RunValidateAsync()                    : Task.CompletedTask; });
         _webApi.BackupServer  = id => DispatchCommand(() => { var vm = FindServer(id); return vm != null ? vm.CreateBackupCommand.ExecuteAsync(null)  : Task.CompletedTask; });
         _webApi.SendCmd       = async (id, cmd) => { if (_config.UsesServiceBackend) await _backend.SendConsoleCommandAsync(id, cmd); else await manager.SendCommandAsync(id, cmd); };
         _webApi.GetMetrics    = () => metrics.Current;
@@ -905,20 +908,81 @@ public partial class MainViewModel : BaseViewModel
     private void CloneServer(ServerViewModel? source)
     {
         if (source == null) return;
+        var clone = BuildCopyOf(source.Server, $"{source.Server.DisplayName} (Copy)");
+        if (clone == null) return;
 
-        var src = source.Server;
+        var vm = MakeVm(clone);
+        vm.ServerNumber = Servers.Count + 1;
+        Servers.Add(vm);
+        SelectedServer = vm;
+        Save();
+        RefreshCounts();
+        source.CopyCustomImageTo(clone.Id);
+    }
+
+    /// <summary>
+    /// "Restore as new server" on a backup of the selected server: a copy of that server (same settings, new
+    /// ports and folder) is made and filled from the backup — the game is downloaded first when the backup holds
+    /// only the saves. The original server and its files are not touched.
+    /// </summary>
+    [RelayCommand]
+    private async Task RestoreBackupAsNewServer(Services.BackupEntry? entry)
+    {
+        var source = SelectedServer;
+        if (entry == null || source == null) return;
+        try
+        {
+            if (_backup.SharedLocationEntries(source.Server, entry.FilePath).Count > 0)
+            {
+                System.Windows.MessageBox.Show(Services.BackupService.SharedLocationMessage, "Restore as new server",
+                    System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Information);
+                return;
+            }
+        }
+        catch (Exception ex)
+        {
+            System.Windows.MessageBox.Show("The backup could not be read: " + ex.Message, "Restore as new server",
+                System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Warning);
+            return;
+        }
+
+        var name  = $"{source.Server.DisplayName} (restored {entry.CreatedAt:dd.MM HH.mm})";
+        var copy  = BuildCopyOf(source.Server, name);
+        if (copy == null) return;
+        var answer = System.Windows.MessageBox.Show(
+            $"Make a new server \"{name}\" from the backup taken {entry.CreatedAt:dd.MM.yyyy HH:mm}?\n\n"
+            + $"Folder: {copy.InstallPath}\nPorts: {copy.ServerPort} (query {copy.QueryPort})\n\n"
+            + "It gets the same settings as the original and its own ports and folder. If the backup holds only the saves, "
+            + "the game is downloaded first. The original server is not changed.",
+            "Restore as new server", System.Windows.MessageBoxButton.YesNo, System.Windows.MessageBoxImage.Question);
+        if (answer != System.Windows.MessageBoxResult.Yes) return;
+
+        var vm = MakeVm(copy);
+        vm.ServerNumber = Servers.Count + 1;
+        Servers.Add(vm);
+        SelectedServer = vm;
+        Save();
+        RefreshCounts();
+        source.CopyCustomImageTo(copy.Id);
+        await vm.RunRestoreFromBackupAsync(source.Server, entry);
+        Save();
+    }
+
+    // Same settings as src, fresh ports, its own folder next to src's (a unique one when the name is taken).
+    private GameServer? BuildCopyOf(GameServer src, string cloneName)
+    {
         var plugin = GameRegistry.Get(src.GameId);
-        if (plugin == null) return;
+        if (plugin == null) return null;
 
         // Allocate fresh ports so clone doesn't conflict
         var (gp, qp, sp) = AllocatePorts(src.ServerPort, src.QueryPort, src.SteamPort);
 
         // Build a unique name and install path
-        var cloneName = $"{src.DisplayName} (Copy)";
         var safeName  = string.Join("_", cloneName.Split(System.IO.Path.GetInvalidFileNameChars()));
-        var clonePath = System.IO.Path.Combine(
-            System.IO.Path.GetDirectoryName(src.InstallPath) ?? _config.DefaultInstallRoot,
-            safeName);
+        var parent    = System.IO.Path.GetDirectoryName(src.InstallPath) ?? _config.DefaultInstallRoot;
+        var clonePath = System.IO.Path.Combine(parent, safeName);
+        for (int n = 2; System.IO.Directory.Exists(clonePath) || Servers.Any(s => string.Equals(s.Server.InstallPath, clonePath, StringComparison.OrdinalIgnoreCase)); n++)
+            clonePath = System.IO.Path.Combine(parent, $"{safeName} {n}");
 
         var clone = new GameServer
         {
@@ -947,14 +1011,7 @@ public partial class MainViewModel : BaseViewModel
             Status               = ServerStatus.NotInstalled,
             GameSpecificSettings = new Dictionary<string, string>(src.GameSpecificSettings),
         };
-
-        var vm = MakeVm(clone);
-        vm.ServerNumber = Servers.Count + 1;
-        Servers.Add(vm);
-        SelectedServer = vm;
-        Save();
-        RefreshCounts();
-        source.CopyCustomImageTo(clone.Id);
+        return clone;
     }
 
     [RelayCommand]
@@ -1132,6 +1189,19 @@ public partial class MainViewModel : BaseViewModel
     }
 
     [RelayCommand]
+    private void DisableUserTwoFactor(Services.WgsUser? user)
+    {
+        if (user == null || !user.TwoFactorEnabled) return;
+        var result = System.Windows.MessageBox.Show(
+            $"Turn off two-factor sign-in for \"{user.Username}\"?\n\nDashboard sign-in goes back to username and password only. "
+            + "The user can turn it on again in the web dashboard (Account).",
+            "Confirm", System.Windows.MessageBoxButton.YesNo, System.Windows.MessageBoxImage.Question);
+        if (result != System.Windows.MessageBoxResult.Yes) return;
+        _users.DisableTwoFactor(user.Id, "admin");
+        RefreshUsers();
+    }
+
+    [RelayCommand]
     private void ToggleEnabled(Services.WgsUser? user)
     {
         if (user == null) return;
@@ -1225,6 +1295,7 @@ public partial class MainViewModel : BaseViewModel
         bool created = false;
         vm.PluginCreated += () => created = true;
         win.ShowDialog();
+        if (vm.BrowseCommunity) { OpenCommunityPlugins(); return; }
         if (created)
         {
             OnPropertyChanged(nameof(AvailableGames));
@@ -1234,6 +1305,18 @@ public partial class MainViewModel : BaseViewModel
                 System.Windows.MessageBoxButton.OK,
                 System.Windows.MessageBoxImage.Information);
         }
+    }
+
+    private void OpenCommunityPlugins()
+    {
+        var service = new WGS.Services.CommunityPluginService(WGS.Services.CommunityPluginService.FolderFor(_config.AppDataPath));
+        var vm = new CommunityPluginsViewModel(service)
+        {
+            ServersUsingGame = gameId => Servers.Count(s => s.Server.GameId == gameId),
+        };
+        vm.GamesChanged += () => OnPropertyChanged(nameof(AvailableGames));
+        var win = new WGS.Views.CommunityPluginsWindow(vm) { Owner = WpfApplication.Current.MainWindow };
+        win.ShowDialog();
     }
 
     [RelayCommand]
@@ -1246,6 +1329,20 @@ public partial class MainViewModel : BaseViewModel
         };
         if (dlg.ShowDialog() != System.Windows.Forms.DialogResult.OK) return;
 
+        string source;
+        try { source = System.IO.File.ReadAllText(dlg.FileName); }
+        catch (Exception ex)
+        {
+            System.Windows.MessageBox.Show($"Cannot read file: {ex.Message}", "Import failed",
+                System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Error);
+            return;
+        }
+        if (WGS.Services.WindowsGsmPluginConverter.LooksLikeWindowsGsm(source))
+        {
+            ImportWindowsGsmPlugin(source);
+            return;
+        }
+
         var (plugin, error) = WGS.Services.PluginCompilerService.CompileAndLoad(dlg.FileName);
         if (plugin == null)
         {
@@ -1254,7 +1351,16 @@ public partial class MainViewModel : BaseViewModel
             return;
         }
 
-        if (GameRegistry.All.Any(p => p.GameId == plugin.GameId))
+        var previous = GameRegistry.Get(plugin.GameId);
+        // A plugin imported (or installed) earlier is compiled into an assembly of its own: a newer version replaces it.
+        if (previous != null && previous is not CustomGamePlugin && previous.GetType().Assembly != typeof(GameRegistry).Assembly)
+        {
+            if (System.Windows.MessageBox.Show(
+                    $"'{previous.GameName}' was imported earlier. Replace it with this file?",
+                    "Import", System.Windows.MessageBoxButton.YesNo, System.Windows.MessageBoxImage.Question)
+                != System.Windows.MessageBoxResult.Yes) return;
+        }
+        else if (previous != null)
         {
             System.Windows.MessageBox.Show(
                 $"Plugin '{plugin.GameId}' is already registered.",
@@ -1264,9 +1370,86 @@ public partial class MainViewModel : BaseViewModel
 
         GameRegistry.Register(plugin);
         OnPropertyChanged(nameof(AvailableGames));
+        // Kept in WGS_Data\plugins so it is loaded again when WGS starts (before, an imported plugin was gone after a restart).
+        var kept = true;
+        try { WGS.Services.CommunityPluginService.KeepImported(_config.AppDataPath, dlg.FileName, plugin); }
+        catch { kept = false; }
         System.Windows.MessageBox.Show(
-            $"✅ Plugin '{plugin.GameName}' imported successfully!",
+            $"✅ Plugin '{plugin.GameName}' imported successfully!" +
+            (kept ? "" : "\n\nIt could not be saved in WGS_Data\\plugins, so import it again after restarting WGS."),
             "Import", System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Information);
+    }
+
+    /// <summary>A WindowsGSM plugin can't run in WGS: say so, point to the built-in game when WGS has one, and
+    /// otherwise offer to turn a plain SteamCMD plugin into a custom game.</summary>
+    private void ImportWindowsGsmPlugin(string source)
+    {
+        const string title = "WindowsGSM plugin";
+        WGS.Services.WindowsGsmPluginConverter.Result r;
+        try { r = WGS.Services.WindowsGsmPluginConverter.Analyze(source); }
+        catch (Exception ex)
+        {
+            System.Windows.MessageBox.Show($"This is a WindowsGSM plugin, and it could not be read: {ex.Message}", title,
+                System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Error);
+            return;
+        }
+        var who = r.PluginName + (r.Author.Length > 0 ? $" by {r.Author}" : "");
+
+        if (r.BuiltIn != null)
+        {
+            System.Windows.MessageBox.Show(
+                $"This is a WindowsGSM plugin ({who}).\n\nWGS supports {r.BuiltIn.GameName} already, built in — no plugin is needed. " +
+                "Click Add Server and pick it from the list.",
+                title, System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Information);
+            return;
+        }
+        if (r.Definition == null)
+        {
+            System.Windows.MessageBox.Show(
+                $"This is a WindowsGSM plugin ({who}). WindowsGSM plugins are written for WindowsGSM's own program code, so WGS can't load them.\n\n" +
+                $"It can't be converted automatically either: {r.Reason}\n\n" +
+                "For this game a plugin written for WGS is needed (Import plugin takes WGS plugins).",
+                title, System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Warning);
+            return;
+        }
+
+        var d = r.Definition;
+        var existing = GameRegistry.Get(d.GameId);
+        if (existing != null && existing is not CustomGamePlugin)
+        {
+            System.Windows.MessageBox.Show($"A built-in game already uses the id \"{d.GameId}\" — nothing was changed.", title,
+                System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Warning);
+            return;
+        }
+        var stop = d.UseCtrlCStop ? "Ctrl+C (the server saves and exits)"
+                 : d.StopCommand.Length > 0 ? $"console command \"{d.StopCommand}\"" : "the server process is ended";
+        var summary =
+            $"This is a WindowsGSM plugin ({who}). WGS can't run it, but it can make a custom game from it:\n\n" +
+            $"Game: {d.GameName}\nSteam app: {d.SteamAppId}\nProgram: {d.Executable}\n" +
+            $"Port {d.DefaultPort}, query port {d.DefaultQueryPort}, max players {d.DefaultMaxPlayers}\n" +
+            $"Start arguments: {(d.StartArguments.Length > 0 ? d.StartArguments : "(none)")}\nStop: {stop}\n" +
+            (r.Notes.Count > 0 ? "\nCheck:\n• " + string.Join("\n• ", r.Notes.Distinct()) + "\n" : "") +
+            (existing != null ? $"\nThe custom game \"{existing.GameName}\" made from it earlier is replaced.\n" : "") +
+            (_config.ServiceModeEnabled ? "\nNote: custom games are used by the WGS window; the background service doesn't load them yet.\n" : "") +
+            "\nCreate the custom game?";
+        if (System.Windows.MessageBox.Show(summary, title, System.Windows.MessageBoxButton.YesNo,
+                System.Windows.MessageBoxImage.Question) != System.Windows.MessageBoxResult.Yes) return;
+
+        try
+        {
+            GameRegistry.SaveCustomPlugin(d, PluginCreatorViewModel.PluginsPath);
+            GameRegistry.LoadCustomPlugins(PluginCreatorViewModel.PluginsPath);
+        }
+        catch (Exception ex)
+        {
+            System.Windows.MessageBox.Show($"Saving the custom game failed: {ex.Message}", title,
+                System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Error);
+            return;
+        }
+        OnPropertyChanged(nameof(AvailableGames));
+        System.Windows.MessageBox.Show($"✅ Custom game '{d.GameName}' created. Click Add Server to make a server with it; " +
+            "its start arguments can be adjusted per server with Custom arguments.",
+            title, System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Information);
     }
 
     [RelayCommand]

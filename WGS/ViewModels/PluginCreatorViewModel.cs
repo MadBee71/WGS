@@ -50,6 +50,16 @@ public partial class PluginCreatorViewModel : BaseViewModel
 
     public event Action? PluginCreated;
     public event Action? Cancelled;
+    /// <summary>The owner wants the community plugin list instead (this window closes, MainViewModel opens it).</summary>
+    public event Action? BrowseCommunityRequested;
+    public bool BrowseCommunity { get; private set; }
+
+    [RelayCommand]
+    private void OpenCommunity()
+    {
+        BrowseCommunity = true;
+        BrowseCommunityRequested?.Invoke();
+    }
 
     partial void OnGameNameChanged(string value)
     {

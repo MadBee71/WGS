@@ -59,7 +59,7 @@
                                             <Setter Property="Foreground" Value="#D29922"/>
                                         </DataTrigger>
                                         <DataTrigger Binding="{Binding Type}" Value="System">
-                                            <Setter Property="Foreground" Value="#58A6FF"/>
+                                            <Setter Property="Foreground" Value="{StaticResource AccentBlueBrush}"/>
                                         </DataTrigger>
                                         <DataTrigger Binding="{Binding Type}" Value="Input">
                                             <Setter Property="Foreground" Value="#3FB950"/>

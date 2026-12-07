@@ -11,7 +11,7 @@ namespace WGS.Games;
 // own console window. WGS starts that server directly, with the same "FactoryGame" argument the launcher passes.
 // It must not get redirected standard handles: with pipes it stops responding during startup and can leave a process
 // behind that only a reboot removes (tested against the real server, build 24656085, 27.11.2026).
-public class SatisfactoryPlugin : GamePluginBase, IWorkshopPlugin, IRestPlayersPlugin, IConsoleLogPlugin, IHealthProbePlugin
+public class SatisfactoryPlugin : GamePluginBase, IWorkshopPlugin, IRestPlayersPlugin, IConsoleLogPlugin, IHealthProbePlugin, ITickRateApiPlugin
 {
     // The server does not answer Steam A2S queries; health and player count come from its HTTPS API on the game port.
     // The certificate is the server's self-signed one, and only 127.0.0.1 is contacted.
@@ -64,6 +64,20 @@ public class SatisfactoryPlugin : GamePluginBase, IWorkshopPlugin, IRestPlayersP
             ? t.GetString() : null;
     }
 
+    private readonly ConcurrentDictionary<string, (double Rate, DateTime At)> _tickRates = new();
+
+    /// <summary>The tick rate comes with the player count query (QueryServerState); a fresh value from the player
+    /// poll is reused instead of asking the server twice.</summary>
+    public async Task<TickRate?> GetTickRateAsync(GameServer s)
+    {
+        if (!_tickRates.TryGetValue(s.Id, out var last) || DateTime.UtcNow - last.At > TimeSpan.FromSeconds(45))
+        {
+            await GetPlayersAsync(s);
+            if (!_tickRates.TryGetValue(s.Id, out last) || DateTime.UtcNow - last.At > TimeSpan.FromSeconds(45)) return null;
+        }
+        return new TickRate(Math.Round(last.Rate, 1), "ticks/s");
+    }
+
     /// <summary>The API gives the number of players only, so each one is listed as "?".</summary>
     public async Task<List<OnlinePlayer>> GetPlayersAsync(GameServer s)
     {
@@ -86,7 +100,11 @@ public class SatisfactoryPlugin : GamePluginBase, IWorkshopPlugin, IRestPlayersP
                 if (!response.IsSuccessStatusCode) { _tokens.TryRemove(s.Id, out _); continue; }
 
                 using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
-                var count = doc.RootElement.GetProperty("data").GetProperty("serverGameState").GetProperty("numConnectedPlayers").GetInt32();
+                var state = doc.RootElement.GetProperty("data").GetProperty("serverGameState");
+                var count = state.GetProperty("numConnectedPlayers").GetInt32();
+                // Same reply carries the average tick rate (HTTPS API spec: serverGameState.averageTickRate).
+                if (state.TryGetProperty("averageTickRate", out var tick) && tick.TryGetDouble(out var rate))
+                    _tickRates[s.Id] = (rate, DateTime.UtcNow);
                 LastRestApiError = null;
                 return Enumerable.Range(0, count).Select(_ => new OnlinePlayer { Name = "?" }).ToList();
             }

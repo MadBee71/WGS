@@ -115,12 +115,17 @@
                        Margin="0,0,0,8" TextWrapping="Wrap"/>
 
             <!-- Buttons -->
-            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                <Button Content="Cancel" Style="{StaticResource GhostButton}" Margin="0,0,8,0"
-                        Command="{Binding CancelCommand}"/>
-                <Button Content="Create module" Style="{StaticResource PrimaryButton}"
-                        Command="{Binding CreateCommand}"/>
-            </StackPanel>
+            <DockPanel LastChildFill="False">
+                <Button DockPanel.Dock="Left" Content="🧩 Community plugins…" Style="{StaticResource GhostButton}"
+                        ToolTip="Plugins made by WGS users and checked by the WGS owner"
+                        Command="{Binding OpenCommunityCommand}"/>
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                    <Button Content="Cancel" Style="{StaticResource GhostButton}" Margin="0,0,8,0"
+                            Command="{Binding CancelCommand}"/>
+                    <Button Content="Create module" Style="{StaticResource PrimaryButton}"
+                            Command="{Binding CreateCommand}"/>
+                </StackPanel>
+            </DockPanel>
 
         </StackPanel>
     </Border>
