@@ -163,6 +163,11 @@ public class LocalServerBackend : IServerBackend
     {
         var plugin = GameRegistry.Get(server.GameId);
         if (plugin == null) return;
+        if (plugin.SupportEndedNote is { } ended)
+        {
+            log?.Report("[WGS] " + ended);
+            return;
+        }
 
         var wasRunning = server.Status == ServerStatus.Running;
         if (wasRunning)
@@ -342,11 +347,9 @@ public class LocalServerBackend : IServerBackend
             await File.WriteAllBytesAsync(zipPath, bytes);
 
             log?.Report("[WGS] Extracting...");
-            var execDir   = Path.GetDirectoryName(plugin.Executable);
-            var targetDir = string.IsNullOrEmpty(execDir) ? server.InstallPath : Path.Combine(server.InstallPath, execDir);
-            Directory.CreateDirectory(targetDir);
-            ZipFile.ExtractToDirectory(zipPath, targetDir, overwriteFiles: true);
+            ExtractGameZip(zipPath, server.InstallPath, plugin.Executable);
             File.Delete(zipPath);
+            await plugin.PostInstallAsync(server, msg => log?.Report(msg));
 
             server.GameSpecificSettings["installedBuild"] = build;
             server.Status = ServerStatus.Stopped;
@@ -358,6 +361,68 @@ public class LocalServerBackend : IServerBackend
             log?.Report("[ERR] Download/extract failed: " + ex.Message);
             server.Status = ServerStatus.Error;
         }
+    }
+
+    /// <summary>
+    /// Unpacks a downloaded game zip into the install folder. Many release zips wrap everything in one
+    /// top-level folder (openttd-15.3-windows-win64\, luanti-5.18.1-win64\, ...) — extracted as-is, the
+    /// server executable would end up one folder deeper than the plugin expects. So: unpack to a scratch
+    /// folder, treat a single top-level folder as the content root, and copy that into the install.
+    /// Zips that use a compression method .NET can't read (UT2004's LZMA) fall back to SharpCompress.
+    /// </summary>
+    public static void ExtractGameZip(string zipPath, string installPath, string executable)
+    {
+        var scratch = Path.Combine(installPath, "_wgs_extract");
+        if (Directory.Exists(scratch)) Directory.Delete(scratch, true);
+        Directory.CreateDirectory(scratch);
+        try
+        {
+            try { ZipFile.ExtractToDirectory(zipPath, scratch, overwriteFiles: true); }
+            catch (Exception ex) when (ex is NotSupportedException or InvalidDataException)
+            {
+                Directory.Delete(scratch, true);
+                Directory.CreateDirectory(scratch);
+                using var archive = SharpCompress.Archives.ArchiveFactory.OpenArchive(zipPath, new SharpCompress.Readers.ReaderOptions());
+                foreach (var entry in archive.Entries.Where(e => !e.IsDirectory))
+                {
+                    var rel  = (entry.Key ?? "").Replace('/', Path.DirectorySeparatorChar).TrimStart(Path.DirectorySeparatorChar);
+                    var dest = Path.GetFullPath(Path.Combine(scratch, rel));
+                    if (!dest.StartsWith(Path.GetFullPath(scratch) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) continue; // zip-slip guard
+                    Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
+                    using var src = entry.OpenEntryStream();
+                    using var dst = File.Create(dest);
+                    src.CopyTo(dst);
+                }
+            }
+
+            // A single top-level folder and nothing else = a wrapper folder.
+            var root = scratch;
+            var top  = Directory.GetFileSystemEntries(scratch);
+            if (top.Length == 1 && Directory.Exists(top[0])) root = top[0];
+
+            // Where does the executable sit inside the zip? Either at the same relative path the plugin
+            // expects (copy to the install root) or directly in the zip root while the plugin expects a
+            // sub-folder (FiveM-style: copy into that sub-folder).
+            var execDir = Path.GetDirectoryName(executable);
+            var dstRoot = installPath;
+            if (!string.IsNullOrEmpty(execDir) && !File.Exists(Path.Combine(root, executable))
+                && File.Exists(Path.Combine(root, Path.GetFileName(executable))))
+                dstRoot = Path.Combine(installPath, execDir);
+            CopyDirectory(root, dstRoot);
+        }
+        finally
+        {
+            try { Directory.Delete(scratch, true); } catch { }
+        }
+    }
+
+    private static void CopyDirectory(string from, string to)
+    {
+        Directory.CreateDirectory(to);
+        foreach (var f in Directory.GetFiles(from))
+            File.Copy(f, Path.Combine(to, Path.GetFileName(f)), overwrite: true);
+        foreach (var d in Directory.GetDirectories(from))
+            CopyDirectory(d, Path.Combine(to, Path.GetFileName(d)));
     }
 
     // These three exist only for the future remote backend, which has to expose the FiveM/RedM

@@ -212,11 +212,17 @@ public class ServerManagerService
         try { return p.StartTime; } catch { return null; }
     }
 
+    private static string SettingsSnapshot(GameServer server)
+        => string.Join("\n", (server.GameSpecificSettings ?? new()).OrderBy(kv => kv.Key, StringComparer.Ordinal).Select(kv => kv.Key + "=" + kv.Value));
+
     public async Task StartAsync(GameServer server)
     {
         var plugin = GameRegistry.Get(server.GameId);
         if (plugin == null) throw new InvalidOperationException("Unknown game: " + server.GameId);
+        if (plugin.SupportEndedNote is { } ended) throw new InvalidOperationException(ended);
 
+        // A plugin may fill in settings while checking or preparing the start (e.g. a generated password); save then.
+        var settingsBefore = SettingsSnapshot(server);
         var validationError = plugin.ValidateBeforeStart(server);
         if (validationError != null) throw new InvalidOperationException(validationError);
 
@@ -225,7 +231,7 @@ public class ServerManagerService
         try { Directory.CreateDirectory(server.InstallPath); } catch { }
         var hadRconPassword = !string.IsNullOrWhiteSpace(server.RconPassword);
         await plugin.PreStartAsync(server);
-        if (!hadRconPassword && !string.IsNullOrWhiteSpace(server.RconPassword))
+        if ((!hadRconPassword && !string.IsNullOrWhiteSpace(server.RconPassword)) || SettingsSnapshot(server) != settingsBefore)
             RconPasswordGenerated?.Invoke(server);
 
         // Pre-flight: kill any zombie instance of THIS server's own executable.
@@ -602,6 +608,13 @@ public class ServerManagerService
                 Type = ConsoleMessageType.Error
             };
             LogReceived?.Invoke(server.Id, errMsg);
+            // ERROR_ELEVATION_REQUIRED: the server program itself asks for administrator rights (SCUM does).
+            if (ex.NativeErrorCode == 740)
+                LogReceived?.Invoke(server.Id, new ConsoleMessage
+                {
+                    Text = "[ERR] This server program asks for administrator rights. Start WGS as administrator (right-click → Run as administrator), or run WGS as a Windows service.",
+                    Type = ConsoleMessageType.Error
+                });
             throw;
         }
 
@@ -804,12 +817,17 @@ public class ServerManagerService
 
         // Native-console games don't redirect stdin — StandardInput is null and must not be written to
         var nativeConsole = plugin?.UseNativeConsole == true;
-        if (stopCmd != null && !nativeConsole && !HasOwnHiddenConsole(plugin) && inst.Process?.HasExited == false)
+        if (stopCmd != null && !nativeConsole && (!HasOwnHiddenConsole(plugin) || TypesCommands(plugin)) && inst.Process?.HasExited == false)
         {
             var timeout = plugin!.StopCommandTimeoutSeconds;
             var asked = false;
-            try { await inst.Process.StandardInput.WriteLineAsync(stopCmd); asked = true; }
-            catch { }
+            if (TypesCommands(plugin))
+                asked = (await ConsoleCtrlHelper.TryTypeLineAsync(inst.Process, stopCmd)).Ok;
+            else
+            {
+                try { await inst.Process.StandardInput.WriteLineAsync(stopCmd); asked = true; }
+                catch { }
+            }
             // A server WGS reattached to (after its own restart) has no input to write to — use RCON if there is one.
             if (!asked && plugin.HasRcon && plugin.GetRconPassword(server).Length > 0)
                 asked = await TrySendRconCommandAsync(server, plugin, [stopCmd]);
@@ -1126,6 +1144,13 @@ public class ServerManagerService
             return;
         }
 
+        if (TypesCommands(plugin) && inst.Process is { } typed)
+        {
+            var (ok, error) = await ConsoleCtrlHelper.TryTypeLineAsync(typed, command);
+            if (!ok) InjectLogLine(serverId, $"[WGS] The command was not sent ({error}).", ConsoleMessageType.Warning);
+            return;
+        }
+
         if (HasOwnHiddenConsole(plugin))
         {
             InjectLogLine(serverId, "[WGS] This server does not accept console commands.", ConsoleMessageType.Warning);
@@ -1137,6 +1162,7 @@ public class ServerManagerService
     }
 
     private static bool HasOwnHiddenConsole(IGamePlugin? plugin) => plugin is IConsoleLogPlugin { OwnHiddenConsole: true };
+    private static bool TypesCommands(IGamePlugin? plugin) => plugin is IConsoleLogPlugin { OwnHiddenConsole: true, AcceptsTypedCommands: true };
 
     public void SendCommand(string serverId, string command)
         => _ = SendCommandAsync(serverId, command);

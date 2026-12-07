@@ -1,3 +1,5 @@
+using System.IO;
+using System.IO.Compression;
 using System.Net.Http;
 using System.Text.Json;
 using WGS.Models;
@@ -45,12 +47,39 @@ public class LuantiPlugin : GamePluginBase
         catch { return null; }
     }
 
+    // Since 5.8.0 Luanti ships without any game, and a server can't start without one. After the engine is
+    // installed, fetch Minetest Game (the classic default) into games\ if no game is there yet.
+    public override async Task PostInstallAsync(GameServer server, Action<string> log)
+    {
+        var games = Path.Combine(server.InstallPath, "games");
+        if (Directory.Exists(games) && Directory.GetDirectories(games).Any(d => File.Exists(Path.Combine(d, "game.conf")))) return;
+        log("[Luanti] No game installed - downloading Minetest Game...");
+        var tmp = Path.Combine(server.InstallPath, "_wgs_game");
+        try
+        {
+            if (Directory.Exists(tmp)) Directory.Delete(tmp, true);
+            Directory.CreateDirectory(tmp);
+            var zip = Path.Combine(tmp, "game.zip");
+            await File.WriteAllBytesAsync(zip, await _http.GetByteArrayAsync("https://github.com/luanti-org/minetest_game/archive/refs/heads/master.zip"));
+            ZipFile.ExtractToDirectory(zip, Path.Combine(tmp, "x"));
+            var top = Directory.GetDirectories(Path.Combine(tmp, "x")).Single();
+            Directory.CreateDirectory(games);
+            var dest = Path.Combine(games, "minetest_game");
+            if (Directory.Exists(dest)) Directory.Delete(dest, true);
+            Directory.Move(top, dest);
+            log("[Luanti] Minetest Game installed.");
+        }
+        catch (Exception ex) { log("[Luanti] Could not install Minetest Game: " + ex.Message + " - put a game from content.luanti.org into the games folder."); }
+        finally { try { Directory.Delete(tmp, true); } catch { } }
+    }
+
     public override string BuildStartArguments(GameServer s)
-        => $"--server --port {s.ServerPort} --worldname \"{S(s, "worldName", "world")}\"";
+        => $"--server --port {s.ServerPort} --gameid {S(s, "gameId", "minetest")} --worldname \"{S(s, "worldName", "world")}\"";
 
     public override Dictionary<string, string> GetDefaultSettings() => new()
     {
         ["worldName"] = "world",
+        ["gameId"]    = "minetest",
     };
 
     public override List<ConfigField> GetConfigFields()
@@ -58,6 +87,8 @@ public class LuantiPlugin : GamePluginBase
         var fields = BaseFields();
         fields.AddRange([
             new() { Key = "worldName", Label = "World name", FieldType = ConfigFieldType.Text, DefaultValue = "world" },
+            new() { Key = "gameId", Label = "Game", FieldType = ConfigFieldType.Text, DefaultValue = "minetest",
+                    Description = "The game to run (folder name in the server's games folder, without the _game ending). WGS installs Minetest Game (id: minetest) automatically; other games come from content.luanti.org." },
         ]);
         return fields;
     }

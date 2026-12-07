@@ -94,10 +94,11 @@ public static class ConsoleCtrlHelper
     /// <summary>Entry point of the helper process: <c>--ctrlc-helper &lt;pid&gt; &lt;start time ticks (UTC)&gt;</c>. Returns the exit code.</summary>
     public static int RunHelper(string[] args)
     {
-        if (!OperatingSystem.IsWindows() || args.Length != 3
+        if (!OperatingSystem.IsWindows() || (args.Length != 3 && !(args.Length == 5 && args[3] == TypeArg))
             || !int.TryParse(args[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out var pid)
             || !long.TryParse(args[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out var ticks))
             return BadArgs;
+        if (args.Length == 5) return RunTypeHelper(pid, ticks, args[4]);
 
         try
         {
@@ -129,6 +130,102 @@ public static class ConsoleCtrlHelper
         }
         catch { return Failed; }
     }
+
+    // ── Typing a command into a game's own console ─────────────────────────────────────────────────────────────
+    // Some servers (tModLoader) only read commands from a real console: with redirected stdin they never see them.
+    // Such a server runs in a hidden console of its own, and a line is typed into that console's input buffer, the
+    // same way a person typing in its window would. Done by the same short-lived helper for the same reason as Ctrl+C.
+
+    private const string TypeArg = "--type";
+
+    /// <summary>Types <paramref name="text"/> followed by Enter into the console of <paramref name="process"/>.</summary>
+    public static async Task<(bool Ok, string? Error)> TryTypeLineAsync(Process process, string text)
+    {
+        try
+        {
+            if (process.HasExited) return (false, "the server is not running");
+            var exe = Environment.ProcessPath;
+            if (string.IsNullOrEmpty(exe) || !File.Exists(exe)
+                || Path.GetFileNameWithoutExtension(exe).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
+                return (false, "no helper executable available");
+
+            var psi = new ProcessStartInfo(exe) { UseShellExecute = false, CreateNoWindow = true };
+            psi.ArgumentList.Add(HelperArg);
+            psi.ArgumentList.Add(process.Id.ToString(CultureInfo.InvariantCulture));
+            psi.ArgumentList.Add(process.StartTime.ToUniversalTime().Ticks.ToString(CultureInfo.InvariantCulture));
+            psi.ArgumentList.Add(TypeArg);
+            psi.ArgumentList.Add(text.Replace("\r", "").Replace("\n", " "));
+
+            using var helper = Process.Start(psi) ?? throw new InvalidOperationException("could not start the helper");
+            try { await helper.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(20)); }
+            catch (TimeoutException)
+            {
+                try { helper.Kill(); } catch { } // only the helper, never the game
+                return (false, "helper timed out");
+            }
+            return helper.ExitCode switch
+            {
+                Ok           => (true, null),
+                TargetGone   => (false, "target process changed or is gone"),
+                AttachFailed => (false, "could not attach to the server's console"),
+                SendFailed   => (false, "Windows refused the input"),
+                _            => (false, $"helper failed (code {helper.ExitCode})")
+            };
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            return (false, ex.Message);
+        }
+    }
+
+    private static int RunTypeHelper(int pid, long ticks, string text)
+    {
+        try
+        {
+            using var target = Process.GetProcessById(pid);
+            if (target.HasExited || target.StartTime.ToUniversalTime().Ticks != ticks) return TargetGone;
+
+            FreeConsole();
+            if (!AttachConsole((uint)pid)) return AttachFailed;
+            try
+            {
+                SetConsoleCtrlHandler(IntPtr.Zero, true);
+                using var input = CreateFile("CONIN$", 0xC0000000 /* read | write */, 3 /* share read | write */, IntPtr.Zero, 3 /* open existing */, 0, IntPtr.Zero);
+                if (input.IsInvalid) return SendFailed;
+
+                var records = new List<INPUT_RECORD>();
+                foreach (var ch in text + "\r")
+                {
+                    var vk = ch == '\r' ? (ushort)0x0D : (ushort)(VkKeyScanW(ch) & 0xFF);
+                    foreach (var down in new[] { true, false })
+                        records.Add(new INPUT_RECORD { EventType = 1 /* KEY_EVENT */, KeyEvent = new KEY_EVENT_RECORD
+                            { bKeyDown = down ? 1 : 0, wRepeatCount = 1, wVirtualKeyCode = vk, UnicodeChar = ch } });
+                }
+                if (!WriteConsoleInput(input, records.ToArray(), (uint)records.Count, out var written) || written != records.Count)
+                    return SendFailed;
+                Thread.Sleep(100);
+                return Ok;
+            }
+            finally { FreeConsole(); }
+        }
+        catch { return Failed; }
+    }
+
+    [StructLayout(LayoutKind.Explicit, CharSet = CharSet.Unicode)]
+    private struct INPUT_RECORD { [FieldOffset(0)] public ushort EventType; [FieldOffset(4)] public KEY_EVENT_RECORD KeyEvent; }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct KEY_EVENT_RECORD
+    {
+        public int bKeyDown; public ushort wRepeatCount; public ushort wVirtualKeyCode; public ushort wVirtualScanCode;
+        public char UnicodeChar; public uint dwControlKeyState;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFile(string name, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern bool WriteConsoleInput(Microsoft.Win32.SafeHandles.SafeFileHandle input, INPUT_RECORD[] records, uint length, out uint written);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern short VkKeyScanW(char ch);
 
     [DllImport("kernel32.dll")] private static extern bool FreeConsole();
     [DllImport("kernel32.dll", SetLastError = true)] private static extern bool AttachConsole(uint pid);

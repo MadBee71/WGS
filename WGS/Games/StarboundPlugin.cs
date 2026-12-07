@@ -10,7 +10,9 @@ public class StarboundPlugin : GamePluginBase
     public override string GameName        => "Starbound";
     public override string Description     => "2D sandbox space exploration RPG";
     public override string Category        => "Survival";
+    // "No subscription" for anonymous SteamCMD: the dedicated server needs a Steam account that owns Starbound.
     public override int    SteamAppId      => 533830;
+    public override bool   RequiresSteamLogin => true;
     public override string Executable      => "win64/starbound_server.exe";
     public override int    DefaultPort      => 21025;
     public override int    DefaultQueryPort => 21025;

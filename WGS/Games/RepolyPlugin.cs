@@ -9,7 +9,7 @@ public class RepolyPlugin : GamePluginBase
     public override string Description     => "Low-poly multiplayer survival sandbox";
     public override string Category        => "Survival";
     public override int    SteamAppId      => 1189160;
-    public override string Executable      => @"RePoly\Binaries\Win64\RePolyServer.exe";
+    public override string Executable      => "RePolyServer.exe";
     public override int    DefaultPort      => 7777;
     public override int    DefaultQueryPort => 27015;
     public override int    DefaultMaxPlayers => 16;

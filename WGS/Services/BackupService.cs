@@ -46,6 +46,27 @@ public class BackupService
     private const string LocalAppDataPrefix = "__localappdata__";
     private static string LocalAppData => Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
 
+    // Same for games that keep their data in the roaming profile (7 Days to Die: %AppData%\7DaysToDie).
+    private const string AppDataPrefix = "__appdata__";
+    private static string AppData => Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+
+    // And for games that keep it in %UserProfile%\AppData\LocalLow (Unity games: The Forest, Sons of the Forest).
+    private const string LocalLowPrefix = "__locallow__";
+    internal static string LocalLow => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "AppData", "LocalLow");
+
+    // And for games that keep it in the user's Documents folder (Arma Reforger: Documents\My Games\ArmaReforger).
+    private const string DocumentsPrefix = "__documents__";
+    private static string Documents => Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+
+    private static bool IsDocumentsEntry(string entry) =>
+        entry.StartsWith(DocumentsPrefix + "\\", StringComparison.Ordinal) || entry.StartsWith(DocumentsPrefix + "/", StringComparison.Ordinal);
+
+    private static bool IsLocalLowEntry(string entry) =>
+        entry.StartsWith(LocalLowPrefix + "\\", StringComparison.Ordinal) || entry.StartsWith(LocalLowPrefix + "/", StringComparison.Ordinal);
+
+    private static bool IsAppDataEntry(string entry) =>
+        entry.StartsWith(AppDataPrefix + "\\", StringComparison.Ordinal) || entry.StartsWith(AppDataPrefix + "/", StringComparison.Ordinal);
+
     private static bool IsUnder(string file, string folder) =>
         folder.Length > 0 && Path.GetFullPath(file).StartsWith(
             Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder)) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
@@ -71,13 +92,22 @@ public class BackupService
             var data = ProjectZomboidPlugin.GetDataDirectory(server);
             if (IsUnder(file, data)) return Path.Combine(PzDataPrefix, Path.GetRelativePath(data, file));
         }
-        return !IsUnder(file, server.InstallPath) && IsUnder(file, LocalAppData)
-            ? Path.Combine(LocalAppDataPrefix, Path.GetRelativePath(LocalAppData, file))
-            : Path.GetRelativePath(server.InstallPath, file);
+        if (!IsUnder(file, server.InstallPath) && IsUnder(file, LocalAppData))
+            return Path.Combine(LocalAppDataPrefix, Path.GetRelativePath(LocalAppData, file));
+        if (!IsUnder(file, server.InstallPath) && IsUnder(file, AppData))
+            return Path.Combine(AppDataPrefix, Path.GetRelativePath(AppData, file));
+        if (!IsUnder(file, server.InstallPath) && IsUnder(file, LocalLow))
+            return Path.Combine(LocalLowPrefix, Path.GetRelativePath(LocalLow, file));
+        if (!IsUnder(file, server.InstallPath) && IsUnder(file, Documents))
+            return Path.Combine(DocumentsPrefix, Path.GetRelativePath(Documents, file));
+        return Path.GetRelativePath(server.InstallPath, file);
     }
 
     private static string ToFullPath(GameServer server, string entry) =>
         IsLocalAppDataEntry(entry) ? Path.Combine(LocalAppData, entry[(LocalAppDataPrefix.Length + 1)..])
+        : IsAppDataEntry(entry)    ? Path.Combine(AppData, entry[(AppDataPrefix.Length + 1)..])
+        : IsLocalLowEntry(entry)   ? Path.Combine(LocalLow, entry[(LocalLowPrefix.Length + 1)..])
+        : IsDocumentsEntry(entry)  ? Path.Combine(Documents, entry[(DocumentsPrefix.Length + 1)..])
         : IsPzDataEntry(entry)     ? Path.Combine(ProjectZomboidPlugin.GetDataDirectory(server), entry[(PzDataPrefix.Length + 1)..])
         : Path.Combine(server.InstallPath, entry);
 
@@ -133,7 +163,10 @@ public class BackupService
 
         // The first backup that reaches outside the install folder starts a new chain: continuing an older one would
         // list everything that is no longer backed up as "deleted", and a restore would then remove those files.
-        if (!makeFull && current.Keys.Any(IsLocalAppDataEntry) && !prevFiles.Keys.Any(IsLocalAppDataEntry))
+        if (!makeFull && ((current.Keys.Any(IsLocalAppDataEntry) && !prevFiles.Keys.Any(IsLocalAppDataEntry))
+                          || (current.Keys.Any(IsAppDataEntry) && !prevFiles.Keys.Any(IsAppDataEntry))
+                          || (current.Keys.Any(IsLocalLowEntry) && !prevFiles.Keys.Any(IsLocalLowEntry))
+                          || (current.Keys.Any(IsDocumentsEntry) && !prevFiles.Keys.Any(IsDocumentsEntry))))
         {
             makeFull = true;
             prevFiles = new();
@@ -146,6 +179,12 @@ public class BackupService
             makeFull = true;
             prevFiles = new();
         }
+
+        // A full backup with no files in it protects nothing. Say so instead of reporting "Done: 0 KB".
+        if (makeFull && current.Count == 0)
+            throw new InvalidOperationException(
+                "Nothing to back up: none of the folders WGS saves for this game exist or they are empty. " +
+                "If the game keeps its data somewhere else, put its folder in 'Backup paths' in the server's settings.");
 
         var toInclude = makeFull
             ? current.Keys.ToList()
@@ -509,11 +548,64 @@ public class BackupService
                                    Path.Combine(server.InstallPath, "world_the_end"), Path.Combine(server.InstallPath, "plugins")],
             "conanexiles"      => [Path.Combine(server.InstallPath, "ConanSandbox", "Saved")],
             "rust"             => [Path.Combine(server.InstallPath, "server")],
-            "7daystodie"       => [Path.Combine(server.InstallPath, "Saves"), Path.Combine(server.InstallPath, "UserDataFolder")],
-            "theforest"        => [Path.Combine(server.InstallPath, "saves")],
-            "sonsoftheforest"  => [Path.Combine(server.InstallPath, "Saves")],
-            "armareforger"     => [Path.Combine(server.InstallPath, "ArmaReforgerServer", "Worlds")],
+            // The server is started without -UserDataFolder, so the game keeps worlds and saves in %AppData%\7DaysToDie\Saves
+            // (the folders under the install path are only used if the user set -UserDataFolder themselves).
+            "7daystodie"       => [Path.Combine(AppData, "7DaysToDie", "Saves"), Path.Combine(server.InstallPath, "serverconfig.xml"),
+                                   Path.Combine(server.InstallPath, "Saves"), Path.Combine(server.InstallPath, "UserDataFolder")],
+            // The Forest's dedicated server keeps its worlds (ds\Multiplayer\Slot1...) and Server.cfg in the user profile; every
+            // server run by the same Windows user shares it. Checked on a real server.
+            "theforest"        => [Path.Combine(LocalLow, "SKS", "TheForestDedicatedServer", "ds", "Multiplayer"),
+                                   Path.Combine(LocalLow, "SKS", "TheForestDedicatedServer", "ds", "Server.cfg"),
+                                   Path.Combine(server.InstallPath, "saves")],
+            // Same layout as The Forest: saves and dedicatedserver.cfg in the user data folder (not checked on a real server).
+            "sonsoftheforest"  => [Path.Combine(LocalLow, "Endnight", "SonsOfTheForestDS", "Saves"),
+                                   Path.Combine(LocalLow, "Endnight", "SonsOfTheForestDS", "dedicatedserver.cfg"),
+                                   Path.Combine(server.InstallPath, "Saves")],
+            // New servers run with -profile <install>\profile (data in profile\profile, checked by running the server);
+            // servers that ran before keep Documents\My Games\ArmaReforger\profile.
+            "armareforger"     => [Path.Combine(server.InstallPath, "ArmaReforgerServer", "Worlds"),
+                                   Path.Combine(server.InstallPath, "serverConfig.json"),
+                                   ArmaReforgerPlugin.ProfileDataDir(server)],
+            // Galaxies live in %AppData%\Avorion\galaxies\<name> (server.ini, admin.xml and the galaxy itself) - checked by running the server.
+            "avorion"          => [Path.Combine(AppData, "Avorion", "galaxies",
+                                       server.GameSpecificSettings.TryGetValue("galaxyName", out var galaxy) && !string.IsNullOrWhiteSpace(galaxy) ? galaxy : "avorion_galaxy"),
+                                   Path.Combine(server.InstallPath, "galaxies")],
+            // Worlds and server settings are in %AppData%\Necesse (saves, cfg) - checked by running the server.
+            "necesse"          => [Path.Combine(AppData, "Necesse", "saves"), Path.Combine(AppData, "Necesse", "cfg"),
+                                   Path.Combine(server.InstallPath, "saves")],
+            // ServerConfig.json, Admins.json and the mod config are in LocalLow\Pugstorm\Core Keeper\DedicatedServer (checked by running
+            // the server; worlds are expected in the same folder, but the short test did not create one).
+            "corekeeper"       => [Path.Combine(LocalLow, "Pugstorm", "Core Keeper", "DedicatedServer"),
+                                   Path.Combine(server.InstallPath, "GameID.txt")],
+            // Worlds, player data and blueprints; without an entry the whole 13 GB install was copied.
+            "empyrion"         => [Path.Combine(server.InstallPath, "Saves"), Path.Combine(server.InstallPath, "dedicated.yaml")],
+            // Saves in LocalLow\Sand Sailor Studio\Aska\data\server (checked by running the server); settings in the install.
+            "aska"             => [Path.Combine(LocalLow, "Sand Sailor Studio", "Aska", "data", "server"),
+                                   Path.Combine(server.InstallPath, "server properties.txt")],
+            // Settings, logs and the server_packages files: <install>\home\<game name> (or Documents\<game name> for older servers).
+            "ats"              => [new AmericanTruckSimulatorPlugin().DataDir(server.InstallPath)],
+            "ets2"             => [new ETS2Plugin().DataDir(server.InstallPath)],
+            // worldDataDir ./world/ in the config.json WGS writes (world saves, checked by running the server).
+            "echoesofelysium"  => [Path.Combine(server.InstallPath, "world"), Path.Combine(server.InstallPath, "config.json"),
+                                   Path.Combine(server.InstallPath, "config")],
+            // The server's world: LocalLow\Vector3 Studio\Sunkenland\Worlds\<name>~<GUID> (its admin and ban lists are inside it).
+            "sunkenland"       => SunkenlandPlugin.WorldFolder(server) is { } sunkenWorld ? [sunkenWorld] : [],
+            // Everything the server writes in its own folder goes to Mist\Saved; the realm itself is kept by the Last Oasis backend.
+            // Evrima keeps players and dinosaurs in TheIsle\Saved\PlayerData (TheIslePersistence.db); settings in Game.ini.
+            "theisle"          => [Path.Combine(TheIslePlugin.SavedDir(server), "PlayerData"),
+                                   Path.Combine(TheIslePlugin.ConfigDir(server), "Game.ini")],
+            // Saves in Astro\Saved\SaveGames; server settings next to them in Config\WindowsServer.
+            "astroneer"        => [Path.Combine(ASTRONEERPlugin.SavedDir(server), "SaveGames"),
+                                   Path.Combine(ASTRONEERPlugin.ConfigDir(server), "AstroServerSettings.ini"),
+                                   Path.Combine(ASTRONEERPlugin.ConfigDir(server), "Engine.ini")],
+            // Worlds, mods and mod settings: <install>\SaveData (the server is started with -tmlsavedirectory).
+            "tmodloader"       => [TModLoaderPlugin.SaveDir(server)],
+            "lastoasis" or "lastoasisclassic" => [Path.Combine(server.InstallPath, "Mist", "Saved")],
             "enshrouded"       => [Path.Combine(server.InstallPath, "savegame")],
+            // Sapiens is started with --savedir <install>\savedata; the worlds are under sapiens\players.
+            "sapiens"          => [Path.Combine(SapiensPlugin.SaveRoot(server), "sapiens", "players"), Path.Combine(SapiensPlugin.SaveRoot(server), "sapiens", "mods")],
+            // Started with +server_dir <install>\server_data: server_config.xml and the saves are there.
+            "stormworks"       => [StormworksPlugin.DataDir(server)],
             "palworld"         => [Path.Combine(server.InstallPath, "Pal", "Saved", "SaveGames")],
             "ark"              => [Path.Combine(server.InstallPath, "ShooterGame", "Saved")],
             "arksa"            => [Path.Combine(server.InstallPath, "ShooterGame", "Saved")],

@@ -1,4 +1,8 @@
 using System.IO;
+using System.Security.Cryptography;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using WGS.Models;
 
 namespace WGS.Games;
@@ -36,29 +40,82 @@ public class ArmaReforgerPlugin : GamePluginBase, IWorkshopPlugin, IA2SQueryPlug
     public override string? GetBanCommand(string target)               => $"ban {target}";
     public override string? GetBanCommand(string target, string reason) => $"ban {target}";
 
+    // The RCON port WGS writes into a new serverConfig.json; the RCON tab has to use the same one.
+    public override int GetRconPort(GameServer server) => server.RconPort > 0 ? server.RconPort : 19999;
+
     public override string BuildStartArguments(GameServer s)
     {
         var cfg = S(s, "configFile", "serverConfig.json");
-        return $"-config \"{s.InstallPath}\\{cfg}\" -bindPort {s.ServerPort} -a2sPort {s.QueryPort} -maxFPS 60";
+        var profile = UsesInstallProfile(s) ? $" -profile \"{InstallProfileBase(s)}\"" : "";
+        return $"-config \"{s.InstallPath}\\{cfg}\"{profile} -bindPort {s.ServerPort} -a2sPort {s.QueryPort} -maxFPS 60";
+    }
+
+    // Without -profile the server keeps its logs and saves in Documents\My Games\ArmaReforger — the folder the
+    // game itself uses on that PC. New servers keep them in the install folder instead. A server that already
+    // ran (its config exists but there is no profile folder in the install) keeps the old place, so its saves
+    // stay in use.
+    private static string InstallProfileBase(GameServer s) => Path.Combine(s.InstallPath, "profile");
+    private static bool OwnProfileArg(GameServer s) =>
+        Regex.IsMatch(s.CustomArgs ?? "", @"(^|\s)-profile(\s|$)", RegexOptions.IgnoreCase);
+    private static bool UsesInstallProfile(GameServer s) => !OwnProfileArg(s) && Directory.Exists(InstallProfileBase(s));
+
+    /// <summary>The server's own data (saves and settings): the "profile" folder inside its profile location.</summary>
+    public static string ProfileDataDir(GameServer s) => UsesInstallProfile(s)
+        ? Path.Combine(InstallProfileBase(s), "profile")
+        : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "My Games", "ArmaReforger", "profile");
+
+    // The server refuses to start ("JSON is invalid" ... "Game destroyed") when the RCON password is shorter than
+    // 3 characters or has a space — and the config WGS wrote had an empty one unless an admin password was set.
+    private static bool ValidRconPassword(string? p) => p != null && p.Length >= 3 && !p.Contains(' ');
+
+    private string AdminPassword(GameServer server)
+    {
+        var admin = S(server, "adminPassword", "");
+        if (ValidRconPassword(admin)) return admin;
+        admin = ValidRconPassword(server.RconPassword) ? server.RconPassword
+              : Convert.ToHexString(RandomNumberGenerator.GetBytes(8)).ToLowerInvariant();
+        // Shown in the settings ("Admin / RCON password") and kept as the WGS RCON password so the RCON tab can
+        // connect; WGS saves the server when it makes an RCON password.
+        server.GameSpecificSettings["adminPassword"] = admin;
+        if (!ValidRconPassword(server.RconPassword)) server.RconPassword = admin;
+        return admin;
+    }
+
+    // A config written by an older WGS (or by hand) with an RCON password the server refuses gets a valid one.
+    private async Task FixRconPasswordAsync(GameServer server, string cfgPath)
+    {
+        try
+        {
+            var root = JsonNode.Parse(await File.ReadAllTextAsync(cfgPath));
+            if (root?["rcon"] is not JsonObject rcon) return;
+            if (ValidRconPassword(rcon["password"]?.GetValue<string>())) return;
+            var admin = AdminPassword(server);
+            rcon["password"] = admin;
+            if (root["game"] is JsonObject game && string.IsNullOrEmpty(game["passwordAdmin"]?.GetValue<string>()))
+                game["passwordAdmin"] = admin;
+            await File.WriteAllTextAsync(cfgPath, root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+        }
+        catch { }
     }
 
     // Creates a minimal serverConfig.json on first run if one doesn't exist.
-    // If the user has already customised it, we leave it untouched.
+    // If the user has already customised it, we leave it untouched — except an RCON password the server refuses.
     public override async Task PreStartAsync(GameServer server)
     {
         var cfgRelative = S(server, "configFile", "serverConfig.json");
         var cfgPath     = Path.Combine(server.InstallPath, cfgRelative);
-        if (File.Exists(cfgPath)) return;
+        if (File.Exists(cfgPath)) { await FixRconPasswordAsync(server, cfgPath); return; }
 
+        if (!OwnProfileArg(server)) Directory.CreateDirectory(InstallProfileBase(server));
         var dir = Path.GetDirectoryName(cfgPath);
         if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
 
         var safeName   = server.ServerName.Replace("\\", "\\\\").Replace("\"", "\\\"");
         var pass       = (server.ServerPassword ?? "").Replace("\\", "\\\\").Replace("\"", "\\\"");
-        var adminPass  = S(server, "adminPassword","").Replace("\\", "\\\\").Replace("\"", "\\\"");
+        var adminPass  = AdminPassword(server).Replace("\\", "\\\\").Replace("\"", "\\\"");
         var scenarioId = S(server, "scenarioId", "{ECC61978EDCC2B5A}Missions/23_Campaign.conf");
 
-        var rconPort = server.RconPort > 0 ? server.RconPort : 19999;
+        var rconPort = GetRconPort(server);
         var json = $$"""
 {
   "bindPort": {{server.ServerPort}},

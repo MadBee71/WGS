@@ -18,7 +18,7 @@ public class SquadPlugin : GamePluginBase, IWorkshopPlugin, IA2SQueryPlugin
         => GroupDHelper.OnModRemovedAsync(s, id, "SquadGame/ServerConfig/Mods.cfg");
     public string BuildModArguments(IReadOnlyList<ulong> ids, string _) => string.Empty;
     public override int    GameStoreAppId  => 393380;
-    public override string Executable      => "SquadServer.exe";
+    public override string Executable      => "SquadGameServer.exe";
     public override int    DefaultPort     => 7787;
     public override int    DefaultQueryPort => 27165;
     public override int    DefaultMaxPlayers => 100;

@@ -89,7 +89,8 @@ public class Worker(ILogger<Worker> logger) : BackgroundService
         // Remember each running server's PID in servers.json (the WPF client does this through its view models), so a
         // restarted service can reattach to servers that kept running — see the TryReattach loop below.
         var pidLock = new object();
-        // An RCON password created at start must be in servers.json: Stop reads the server's settings from there.
+        // An RCON password created at start (or settings a plugin filled in) must be in servers.json: Stop reads the
+        // server's settings from there.
         manager.RconPasswordGenerated += server =>
         {
             try
@@ -100,6 +101,8 @@ public class Worker(ILogger<Worker> logger) : BackgroundService
                     var entry = all.FirstOrDefault(x => x.Id == server.Id);
                     if (entry == null) return;
                     entry.RconPassword = server.RconPassword;
+                    // Settings a plugin filled in at start (e.g. values taken over from the game's own config).
+                    if (server.GameSpecificSettings != null) entry.GameSpecificSettings = new(server.GameSpecificSettings);
                     config.SaveServers(all);
                 }
             }

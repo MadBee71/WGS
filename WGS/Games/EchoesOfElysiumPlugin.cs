@@ -11,6 +11,14 @@ public class EchoesOfElysiumPlugin : GamePluginBase, IA2SQueryPlugin
     public override string Category        => "Survival";
     public override int    SteamAppId      => 2915100;
     public override string Executable      => "ElysiumServer.exe";
+    public override int    GameStoreAppId  => 2644050;
+
+    // Without an app id the server stops at once: "Failed to initialize Steamworks API [err=Can't determine AppID]"
+    // then "Failed to initialize host service" (checked by running it). The game's app id is what the server list uses.
+    // Ctrl+C is the server's shutdown signal: it saves the world ("Save file created") and exits.
+    public override bool UseCtrlCStop => true;
+
+    public override Dictionary<string, string> GetProcessEnvironmentVariables(GameServer server) => new() { ["SteamAppId"] = "2644050" };
     public override int    DefaultPort      => 27017;
     public override int    DefaultQueryPort => 27017;
     public override int    DefaultMaxPlayers => 16;

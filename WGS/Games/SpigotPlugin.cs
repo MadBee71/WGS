@@ -28,6 +28,7 @@ public class SpigotPlugin : MinecraftPluginBase
     {
         var version = S(server, "mcVersion", "");
 
+        CleanBuildToolsArtifacts(server.InstallPath);   // leftovers of an earlier failed build make BuildTools fail at once
         var buildToolsPath = Path.Combine(server.InstallPath, "BuildTools.jar");
         await MinecraftInstallHelper.DownloadFileAsync(BuildToolsUrl, buildToolsPath, log);
 
@@ -53,15 +54,29 @@ public class SpigotPlugin : MinecraftPluginBase
         return true;
     }
 
+    // BuildTools' git checkouts contain read-only pack files, which a plain Directory.Delete refuses to
+    // remove - the leftovers (hundreds of MB, and a broken Bukkit folder that makes the next build fail)
+    // would then stay behind. Clear the read-only flags first.
+    private static void ForceDeleteDirectory(string path)
+    {
+        try
+        {
+            foreach (var f in Directory.EnumerateFiles(path, "*", SearchOption.AllDirectories))
+                try { File.SetAttributes(f, FileAttributes.Normal); } catch { }
+            Directory.Delete(path, recursive: true);
+        }
+        catch { }
+    }
+
     private static void CleanBuildToolsArtifacts(string installPath)
     {
         foreach (var dir in new[] { "apache-maven-3.9.6", "BuildData", "Bukkit", "CraftBukkit", "Spigot", "work" })
         {
             var path = Path.Combine(installPath, dir);
-            if (Directory.Exists(path)) try { Directory.Delete(path, recursive: true); } catch { }
+            if (Directory.Exists(path)) ForceDeleteDirectory(path);
         }
         foreach (var dir in Directory.GetDirectories(installPath, "PortableGit-*"))
-            try { Directory.Delete(dir, recursive: true); } catch { }
+            ForceDeleteDirectory(dir);
         foreach (var file in new[] { "BuildTools.jar", "BuildTools.log.txt" })
         {
             var path = Path.Combine(installPath, file);

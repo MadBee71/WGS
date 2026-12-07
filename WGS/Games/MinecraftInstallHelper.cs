@@ -106,20 +106,36 @@ public static class MinecraftInstallHelper
             using var doc = JsonDocument.Parse(json);
             var versions = doc.RootElement.GetProperty("versions");
 
-            // Minecraft "1.21.4" -> NeoForge versions are numbered "21.4.x" (drop the leading "1.").
+            // Minecraft "1.21.4" -> NeoForge "21.4.x" (drop the leading "1."; "1.21" -> "21.0.x").
+            // Since 2026 Minecraft uses year-based versions: "26.3" -> NeoForge "26.3.0.x", "26.1.2" -> "26.1.2.x".
+            // Two-part versions such as "26.3" used to be rejected, so a NeoForge install with no version set
+            // (latest release) always failed with "No NeoForge build found".
             var parts = mcVersion.Split('.');
-            if (parts.Length < 3) return null; // e.g. "1.21" alone is too ambiguous to match safely
-            var prefix = $"{parts[1]}.{parts[2]}.";
+            string prefix;
+            if (parts[0] == "1")
+            {
+                if (parts.Length < 2) return null;
+                prefix = $"{parts[1]}.{(parts.Length >= 3 ? parts[2] : "0")}.";
+            }
+            else
+            {
+                if (parts.Length < 2) return null;
+                prefix = $"{parts[0]}.{parts[1]}.{(parts.Length >= 3 ? parts[2] : "0")}.";
+            }
 
+            // Newest build, preferring full releases over alpha/beta builds (the 26.x series also lists
+            // snapshot alphas such as "26.1.0.0-alpha.1+snapshot-1").
             string? match = null;
-            var highestBuild = -1;
+            var best = (stable: false, build: -1);
             foreach (var v in versions.EnumerateArray())
             {
                 var s = v.GetString();
                 if (s == null || !s.StartsWith(prefix)) continue;
-                var buildStr = s[prefix.Length..].Split('-')[0]; // strip "-beta" etc.
+                var rest = s[prefix.Length..];
+                var buildStr = rest.Split('-', '+')[0];
                 if (!int.TryParse(buildStr, out var build)) continue;
-                if (build > highestBuild) { highestBuild = build; match = s; }
+                var stable = !rest.Contains('-') && !rest.Contains('+');
+                if (stable && !best.stable || stable == best.stable && build > best.build) { best = (stable, build); match = s; }
             }
             if (match == null) return null;
 

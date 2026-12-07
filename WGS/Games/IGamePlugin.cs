@@ -101,6 +101,10 @@ public interface IGamePlugin
     /// everything checks out. Checked right before launching the process.
     /// </summary>
     string? ValidateBeforeStart(GameServer server);
+
+    /// <summary>Set when the game's dedicated server no longer works (support ended, server files or backend
+    /// gone). WGS then refuses to install or start it and shows this text instead.</summary>
+    string? SupportEndedNote => null;
     Dictionary<string, string> GetProcessEnvironmentVariables(GameServer server);
 
     // Player management via RCON (optional — return null if not supported)

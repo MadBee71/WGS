@@ -20,7 +20,9 @@ public class Titanfall2NorthstarPlugin : GamePluginBase
     public override string GameName         => "Titanfall 2 (Northstar)";
     public override string Description      => "Titanfall 2 dedicated server via Northstar, the community-maintained modding/server framework — requires owning Titanfall 2";
     public override string Category         => "FPS";
+    // The game itself (Northstar is applied on top of it), so SteamCMD needs a login that owns Titanfall 2.
     public override int    SteamAppId       => 1237970;
+    public override bool   RequiresSteamLogin => true;
     public override string Executable       => "NorthstarLauncher.exe";
     public override int    DefaultPort      => 37015;
     public override int    DefaultQueryPort => 37015;

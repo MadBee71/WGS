@@ -16,7 +16,7 @@ public class STNPlugin : GamePluginBase, IWorkshopPlugin
     public Task OnModDownloadedAsync(string s, string w, ulong id, string n) => GroupBHelper.OnModDownloadedAsync(s, w, id, ModTargetDirectory);
     public Task OnModRemovedAsync(string s, string w, ulong id, string n)    => GroupBHelper.OnModRemovedAsync(s, id, ModTargetDirectory);
     public string BuildModArguments(IReadOnlyList<ulong> ids, string _) => string.Empty;
-    public override string Executable    => "STNServer.exe";
+    public override string Executable    => "STN_Dedicated_Server.exe";
     public override int    DefaultPort   => 7777;
     public override int    DefaultQueryPort => 27015;
     public override int    DefaultMaxPlayers => 16;

@@ -10,7 +10,7 @@ public class ColonySurvivalPlugin : GamePluginBase
     public override string Category        => "Survival";
     public override int    SteamAppId      => 748090;
     public override int    GameStoreAppId  => 366090;
-    public override string Executable      => "colonyserverdedicated.exe";
+    public override string Executable      => "colonyserver.exe";
     public override int    DefaultPort     => 27005;
     public override int    DefaultQueryPort => 27005;
     public override int    DefaultMaxPlayers => 16;

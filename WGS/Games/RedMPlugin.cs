@@ -1,3 +1,4 @@
+using System.IO;
 using WGS.Models;
 
 namespace WGS.Games;
@@ -52,9 +53,18 @@ public class RedMPlugin : GamePluginBase
     public override string BuildStartArguments(GameServer s)
         => $"+set citizen_dir \"{s.InstallPath}\\server\\citizen\"";
 
+    // txAdmin requires an absolute data path. Empty (the default) or the old broken "....txData" placeholder
+    // means "use <install folder>\txData"; a relative path is resolved against the install folder.
+    private static string TxDataPath(GameServer s)
+    {
+        var v = (s.GameSpecificSettings.TryGetValue("TXHOST_DATA_PATH", out var raw) ? raw : "")?.Trim() ?? "";
+        if (v.Length == 0 || v == "....txData") return Path.Combine(s.InstallPath, "txData");
+        return Path.IsPathRooted(v) ? v : Path.GetFullPath(Path.Combine(s.InstallPath, v));
+    }
+
     public override Dictionary<string, string> GetProcessEnvironmentVariables(GameServer s) => new()
     {
-        ["TXHOST_DATA_PATH"] = S(s, "TXHOST_DATA_PATH", "....txData"),
+        ["TXHOST_DATA_PATH"] = TxDataPath(s),
         ["TXHOST_TXA_PORT"]  = S(s, "TXHOST_TXA_PORT",  "40121"),
     };
 
@@ -62,7 +72,7 @@ public class RedMPlugin : GamePluginBase
 
     public override Dictionary<string, string> GetDefaultSettings() => new()
     {
-        ["TXHOST_DATA_PATH"] = "....txData",
+        ["TXHOST_DATA_PATH"] = "",
         ["TXHOST_TXA_PORT"]  = "40121",
         ["buildChannel"]     = "recommended",
     };
@@ -70,7 +80,7 @@ public class RedMPlugin : GamePluginBase
     public override List<ConfigField> GetConfigFields()
     {
         var fields = BaseFields();
-        fields.Add(new() { Key = "TXHOST_DATA_PATH", Label = "TxAdmin Data Path", FieldType = ConfigFieldType.Text, DefaultValue = "....txData",
+        fields.Add(new() { Key = "TXHOST_DATA_PATH", Label = "TxAdmin Data Path", FieldType = ConfigFieldType.Text, DefaultValue = "",
                             Description = "TxAdmin server data path (TXHOST_DATA_PATH). Give each RedM server its own unique path to avoid collisions." });
         fields.Add(new() { Key = "TXHOST_TXA_PORT",  Label = "TxAdmin Port",      FieldType = ConfigFieldType.Text, DefaultValue = "40121",
                             Description = "Port txAdmin listens on. Default is 40121. Change if running FiveM and RedM side-by-side to avoid conflicts." });

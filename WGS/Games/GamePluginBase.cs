@@ -161,6 +161,7 @@ public abstract class GamePluginBase : IGamePlugin
     public virtual Task PostInstallAsync(GameServer server, Action<string> log) => Task.CompletedTask;
     public virtual Task PostUpdateAsync(GameServer server, Action<string> log) => Task.CompletedTask;
     public virtual string? ValidateBeforeStart(GameServer server) => null;
+    public virtual string? SupportEndedNote => null;
     public virtual Dictionary<string, string> GetProcessEnvironmentVariables(GameServer server) => [];
 
     // Player management — override in plugins that support RCON player commands

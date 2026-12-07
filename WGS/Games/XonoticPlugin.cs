@@ -1,3 +1,4 @@
+using System.IO;
 using WGS.Models;
 
 namespace WGS.Games;
@@ -25,7 +26,22 @@ public class XonoticPlugin : GamePluginBase
         var name = string.IsNullOrWhiteSpace(s.ServerName) ? "WGS Xonotic Server" : s.ServerName;
         var pass = s.ServerPassword ?? "";
         var passArg = string.IsNullOrWhiteSpace(pass) ? "" : $" +password \"{pass}\"";
-        return $"-dedicated +port {s.ServerPort} +hostname \"{name}\" +maxplayers {s.MaxPlayers}{passArg}";
+        // -userdir keeps config, saves and keys inside the install folder (default is a profile folder outside it).
+        return $"-userdir \"{UserDir(s)}\" -dedicated +port {s.ServerPort} +hostname \"{name}\" +maxplayers {s.MaxPlayers}{passArg}";
+    }
+
+    private static string UserDir(GameServer s) => Path.Combine(s.InstallPath, "userdata");
+
+    // A dedicated Xonotic quits at once without a server.cfg in its config folder, so create a minimal one.
+    public override Task PreStartAsync(GameServer server)
+    {
+        var cfg = Path.Combine(UserDir(server), "data", "server.cfg");
+        if (!File.Exists(cfg))
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(cfg)!);
+            File.WriteAllText(cfg, "// Created by WGS - edit freely, WGS will not overwrite this file." + Environment.NewLine);
+        }
+        return Task.CompletedTask;
     }
 
     public override Dictionary<string, string> GetDefaultSettings() => new();

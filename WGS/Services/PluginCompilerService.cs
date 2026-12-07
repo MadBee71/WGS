@@ -98,34 +98,64 @@ public static class PluginCompilerService
         {
             var fxBase = Path.Combine(dotnetRoot, "shared", fxName);
             if (!Directory.Exists(fxBase)) continue;
-            var best = Directory.GetDirectories(fxBase)
-                .OrderByDescending(d => d)
-                .FirstOrDefault();
+            // Pick the version that matches the running runtime. (Sorting the folder names as text picked
+            // "8.0.34" over "10.0.15" on machines with several .NET versions, and the plugin then saw two
+            // versions of every System type - "exists in both ... 10.0.0.0 and 8.0.0.0".)
+            var running = Environment.Version;
+            var best = fxName == "Microsoft.NETCore.App"
+                ? runtimeDir.TrimEnd('\\', '/')
+                : Directory.GetDirectories(fxBase)
+                    .Select(d => (Dir: d, Ver: Version.TryParse(Path.GetFileName(d).Split('-')[0], out var v) ? v : null))
+                    .Where(x => x.Ver != null && x.Ver.Major == running.Major)
+                    .OrderByDescending(x => x.Ver)
+                    .Select(x => x.Dir)
+                    .FirstOrDefault();
             if (best != null) AddAllDlls(refs, best);
         }
 
-        // 3. WGS own assemblies — in single-file publish the DLLs are extracted to a temp
-        // directory, not AppContext.BaseDirectory. Use already-loaded assemblies instead.
-#pragma warning disable IL3000
-        var loadedPaths = AppDomain.CurrentDomain.GetAssemblies()
-            .Where(a => !a.IsDynamic && !string.IsNullOrEmpty(a.Location))
-            .Select(a => a.Location)
-            .Distinct();
-#pragma warning restore IL3000
-        foreach (var dll in loadedPaths)
-        {
-            try
-            {
-                AssemblyName.GetAssemblyName(dll);
-                refs.Add(MetadataReference.CreateFromFile(dll));
-            }
-            catch { }
-        }
+        // 3. Every assembly that is already loaded - this is what makes the compile work in the published
+        // single-file build. There the bundled assemblies (WGS itself, and System.Private.CoreLib's
+        // neighbours) have no file on disk (Assembly.Location is empty), so the disk lookups above can
+        // miss them and the compiler reports "System.Void is not defined" / "namespace WGS not found".
+        // Reading the metadata straight from memory works for both bundled and on-disk assemblies.
+        // Types the plugin may use but WGS might not have touched yet are loaded first.
+        foreach (var t in new[] { typeof(object), typeof(Uri), typeof(System.Net.Http.HttpClient), typeof(System.Text.Json.JsonDocument),
+                                  typeof(System.IO.Compression.ZipFile), typeof(System.Text.RegularExpressions.Regex),
+                                  typeof(System.Diagnostics.Process), typeof(Enumerable), typeof(List<>), typeof(Task),
+                                  typeof(System.Collections.Concurrent.ConcurrentDictionary<,>), typeof(IGamePlugin) })
+            _ = t.Assembly;
 
         // Also try AppContext.BaseDirectory for non-single-file dev runs
         AddAllDlls(refs, AppContext.BaseDirectory);
 
+        // Memory references only for assemblies the disk lookups did not already provide - two references to
+        // the same assembly (one from a file, one from memory) make the compiler fail with CS1703.
+        var onDisk = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var r in refs)
+            if (r is PortableExecutableReference pe && pe.FilePath != null)
+                onDisk.Add(Path.GetFileNameWithoutExtension(pe.FilePath));
+        foreach (var a in AppDomain.CurrentDomain.GetAssemblies())
+        {
+            if (a.IsDynamic) continue;
+            var name = a.GetName().Name ?? "";
+            if (!onDisk.Add(name)) continue;
+            var memRef = ReferenceFromMemory(a);
+            if (memRef != null) refs.Add(memRef);
+        }
+
         return refs;
+    }
+
+    private static unsafe MetadataReference? ReferenceFromMemory(Assembly assembly)
+    {
+        try
+        {
+            if (!System.Reflection.Metadata.AssemblyExtensions.TryGetRawMetadata(assembly, out var blob, out var length))
+                return null;
+            var module = ModuleMetadata.CreateFromMetadata((IntPtr)blob, length);   // memory stays valid while the assembly is loaded
+            return AssemblyMetadata.Create(module).GetReference(display: assembly.GetName().Name);
+        }
+        catch { return null; }
     }
 
     private static void AddDllsFromDir(List<MetadataReference> refs, string dir, IEnumerable<string> names)

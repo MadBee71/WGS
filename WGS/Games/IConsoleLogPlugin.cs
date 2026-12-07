@@ -18,6 +18,12 @@ public interface IConsoleLogPlugin
     bool OwnHiddenConsole => false;
 
     /// <summary>
+    /// With <see cref="OwnHiddenConsole"/>: console commands (and the plugin's stop command) are typed into the
+    /// server's hidden console, for servers that only read commands from a real console (tModLoader).
+    /// </summary>
+    bool AcceptsTypedCommands => false;
+
+    /// <summary>
     /// True when the log file is the complete record and what reaches stdout is only a part of it (Icarus: stdout has the
     /// Display-level lines, the file everything the game's own console window used to show). WGS then shows the file and
     /// not stdout, so the console has every line once and in order. Until the file is found, stdout lines are held

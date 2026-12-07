@@ -10,7 +10,7 @@ public class SoldatPlugin : GamePluginBase
     public override string Category        => "FPS";
     public override int    SteamAppId      => 638500;
     public override int    GameStoreAppId  => 298900;
-    public override string Executable      => "Soldat.exe";
+    public override string Executable      => "soldatserver.exe";
     public override int    DefaultPort     => 23073;
     public override int    DefaultQueryPort => 23073;
     public override int    DefaultMaxPlayers => 16;

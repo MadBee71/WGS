@@ -7,7 +7,11 @@ public class RiskOfRain2Plugin : GamePluginBase
 {
     public override string GameId          => "riskofrain2";
     public override string GameName        => "Risk of Rain 2";
-    public override string Description     => "Co-op roguelike third-person shooter — settings are written to a startup config, not passed as CLI flags";
+    public override string Description     => "⚠ Support ended — does not work. " + Ended;
+    // The dedicated server app (1180760) no longer ships any server files (its depot is empty), and the game's
+    // dedicated server support ended in 2022.
+    private const string Ended = "Risk of Rain 2's dedicated server is no longer distributed: Steam installs no server files for it, and its dedicated server support ended in 2022.";
+    public override string? SupportEndedNote => Ended;
     public override string Category        => "Co-op";
     public override int    SteamAppId      => 1180760;
     public override int    GameStoreAppId  => 632360;

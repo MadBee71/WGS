@@ -1,5 +1,7 @@
 using System.IO;
+using System.Security.Cryptography;
 using System.Text.RegularExpressions;
+using Microsoft.Data.Sqlite;
 using WGS.Models;
 
 namespace WGS.Games;
@@ -38,6 +40,66 @@ public class ProjectZomboidPlugin : GamePluginBase, IWorkshopPlugin, IA2SQueryPl
     // reference, not just assumed. StopAsync sends this and gives the process a few seconds to
     // exit on its own before falling back to the kill it always did.
     public override string[]? GetRconStopCommand(GameServer server) => ["quit"];
+
+    // A new server stops at "Enter new administrator password:" and waits on the console for good (or, when
+    // nothing answers, crashes creating the admin account). WGS now gives the admin password on the command
+    // line while the "admin" account doesn't exist yet: the RCON password, made automatically when empty
+    // (and saved, so the user can see it in the server's settings). RCON gets switched on in the server's
+    // ini with the same password while it is still off there, so Stop can save and shut the server down.
+    public override Task PreStartAsync(GameServer server)
+    {
+        var ownAdminArg = Regex.IsMatch(server.CustomArgs ?? "", @"(^|\s)-adminpassword(\s|$)", RegexOptions.IgnoreCase);
+        if (string.IsNullOrWhiteSpace(server.RconPassword) && (!ownAdminArg && !AdminExists(server) || RconOffInIni(server)))
+            server.RconPassword = Convert.ToHexString(RandomNumberGenerator.GetBytes(8)).ToLowerInvariant();
+        EnableRconInIni(server);
+        return Task.CompletedTask;
+    }
+
+    private string IniPath(GameServer s) => Path.Combine(GetDataDirectory(s), "Server", ProfileName(s) + ".ini");
+
+    private bool RconOffInIni(GameServer s)
+    {
+        try
+        {
+            var ini = IniPath(s);
+            return File.Exists(ini) && File.ReadLines(ini).Any(l => l.Trim().Equals("RCONPassword=", StringComparison.OrdinalIgnoreCase));
+        }
+        catch { return false; }
+    }
+
+    private void EnableRconInIni(GameServer s)
+    {
+        if (string.IsNullOrWhiteSpace(s.RconPassword) || !RconOffInIni(s)) return;
+        try
+        {
+            var ini = IniPath(s);
+            var lines = File.ReadAllLines(ini);
+            for (var i = 0; i < lines.Length; i++)
+            {
+                if (lines[i].Trim().Equals("RCONPassword=", StringComparison.OrdinalIgnoreCase)) lines[i] = "RCONPassword=" + s.RconPassword;
+                else if (lines[i].StartsWith("RCONPort=", StringComparison.OrdinalIgnoreCase)) lines[i] = "RCONPort=" + GetRconPort(s);
+            }
+            File.WriteAllLines(ini, lines);
+        }
+        catch { }
+    }
+
+    /// <summary>True when the server's database already has the "admin" account (or can't be read: then
+    /// nothing is passed, as before).</summary>
+    private bool AdminExists(GameServer s)
+    {
+        var db = Path.Combine(GetDataDirectory(s), "db", ProfileName(s) + ".db");
+        if (!File.Exists(db)) return false;
+        try
+        {
+            using var conn = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = db, Mode = SqliteOpenMode.ReadOnly, Pooling = false }.ToString());
+            conn.Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT COUNT(*) FROM whitelist WHERE lower(username) = 'admin'";
+            return Convert.ToInt64(cmd.ExecuteScalar()) > 0;
+        }
+        catch { return true; }
+    }
 
     // The server downloads the items listed in its profile ini itself, and refreshes outdated ones when it starts.
     public Dictionary<ulong, long> GetInstalledWorkshopMods(GameServer server)
@@ -138,7 +200,15 @@ public class ProjectZomboidPlugin : GamePluginBase, IWorkshopPlugin, IA2SQueryPl
             $"-Xms4g -Xmx8g \"-Djava.library.path={natives}\" " +
             $"-cp {classpath} zombie.network.GameServer " +
             $"-statistic 0 -port {s.ServerPort} -servername {identity}" +
+            AdminPasswordArg(s) +
             (string.IsNullOrWhiteSpace(s.CustomArgs) ? "" : $" {s.CustomArgs}");
+    }
+
+    private string AdminPasswordArg(GameServer s)
+    {
+        if (Regex.IsMatch(s.CustomArgs ?? "", @"(^|\s)-adminpassword(\s|$)", RegexOptions.IgnoreCase)) return "";
+        if (string.IsNullOrWhiteSpace(s.RconPassword) || s.RconPassword.Contains('"') || AdminExists(s)) return "";
+        return $" -adminpassword \"{s.RconPassword}\"";
     }
 
     public override Dictionary<string, string> GetDefaultSettings() => new()

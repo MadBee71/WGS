@@ -1,3 +1,4 @@
+using System.IO;
 using WGS.Models;
 
 namespace WGS.Games;
@@ -6,7 +7,7 @@ public class ASKAPlugin : GamePluginBase, IWorkshopPlugin, IA2SQueryPlugin
 {
     public override string GameId          => "aska";
     public override string GameName        => "ASKA";
-    public override string Description     => "Viking village survival co-op";
+    public override string Description     => "Viking village survival co-op — needs a Steam game server token unless Steam runs on the PC";
     public override string Category        => "Survival";
     public override int    SteamAppId      => 3246670;
     public override int    GameStoreAppId  => 1898300;
@@ -22,25 +23,70 @@ public class ASKAPlugin : GamePluginBase, IWorkshopPlugin, IA2SQueryPlugin
     public override int    DefaultMaxPlayers => 4;
     protected override bool FilterUnityShaderNoise => true;
 
-
     public string A2SHost => "127.0.0.1";
     public int GetA2SPort(Models.GameServer server) => server.QueryPort > 0 ? server.QueryPort : DefaultQueryPort;
-    public override string BuildStartArguments(GameServer s)
-        => $"-batchmode -nographics " +
-           $"-port {s.ServerPort} -queryport {s.QueryPort} " +
-           $"-name \"{s.ServerName}\" -password \"{s.ServerPassword}\" " +
-           $"-maxplayers {s.MaxPlayers}";
+
+    /// <summary>The server keeps its saves here ("server" folder next to the game's own save folders).</summary>
+    public static string SaveDir => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "AppData", "LocalLow", "Sand Sailor Studio", "Aska", "data", "server");
+
+    private static string PropertiesPath(GameServer s) => Path.Combine(s.InstallPath, "server properties.txt");
+
+    // The server takes its settings only from "server properties.txt" (-propertiesPath, as its own AskaServer.bat
+    // does): the -port/-name/-password/-maxplayers options passed before were not read, so the port, name and
+    // password set in WGS never reached the game.
+    public override string BuildStartArguments(GameServer s) => $"-propertiesPath \"{PropertiesPath(s)}\"";
+
+    // AskaServer.bat sets this; the server uses the game's app id for Steam.
+    public override Dictionary<string, string> GetProcessEnvironmentVariables(GameServer server) => new() { ["SteamAppId"] = "1898300" };
+
+    public override Task PreStartAsync(GameServer s)
+    {
+        var path = PropertiesPath(s);
+        if (!File.Exists(path)) return Task.CompletedTask;
+        var lines = File.ReadAllLines(path);
+        Set(lines, "server name", s.ServerName);
+        Set(lines, "display name", S(s, "worldName", "ASKAWorld"));
+        Set(lines, "password", s.ServerPassword ?? "");
+        Set(lines, "steam game port", s.ServerPort.ToString());
+        Set(lines, "steam query port", (s.QueryPort > 0 ? s.QueryPort : DefaultQueryPort).ToString());
+        var token = S(s, "authToken", "");
+        if (token.Length > 0) Set(lines, "authentication token", token);
+        File.WriteAllLines(path, lines);
+        return Task.CompletedTask;
+    }
+
+    // "key = value" lines; comments start with "//". Line breaks and "=" would break the file, so they are left out.
+    private static void Set(string[] lines, string key, string value)
+    {
+        value = value.Replace("\r", "").Replace("\n", "").Replace("=", "");
+        for (var i = 0; i < lines.Length; i++)
+        {
+            var line = lines[i];
+            if (line.TrimStart().StartsWith("//")) continue;
+            var eq = line.IndexOf('=');
+            if (eq > 0 && line[..eq].Trim().Equals(key, StringComparison.OrdinalIgnoreCase))
+            {
+                lines[i] = $"{key} = {value}";
+                return;
+            }
+        }
+    }
 
     public override Dictionary<string, string> GetDefaultSettings() => new()
     {
         ["worldName"] = "ASKAWorld",
+        ["authToken"] = "",
     };
 
     public override List<ConfigField> GetConfigFields()
     {
-        var fields = BaseFields();
+        var fields = BaseFields().Where(f => f.Key != "maxPlayers").ToList();
         fields.AddRange([
-            new() { Key = "worldName", Label = "World name", FieldType = ConfigFieldType.Text, DefaultValue = "ASKAWorld" },
+            new() { Key = "worldName", Label = "Session name", FieldType = ConfigFieldType.Text, DefaultValue = "ASKAWorld",
+                    Description = "Name of a new save in the session list (an existing save keeps its own name)." },
+            new() { Key = "authToken", Label = "Game server token", FieldType = ConfigFieldType.Password, DefaultValue = "",
+                    Description = "Needed when Steam is not running and logged in on this PC — without it the session does not open (\"CustomAuthenticationFailed\"). Create one at steamcommunity.com/dev/managegameservers for app 1898300." },
         ]);
         return fields;
     }

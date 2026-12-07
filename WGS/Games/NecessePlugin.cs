@@ -18,6 +18,8 @@ public class NecessePlugin : GamePluginBase, IWorkshopPlugin, IA2SQueryPlugin
     public string BuildModArguments(IReadOnlyList<ulong> ids, string _) => string.Empty;
     // Necesse bundles its own JRE; the server is launched via java.exe -jar Server.jar
     public override string Executable      => @"jre\bin\java.exe";
+    // Server.jar sits in the install folder, not next to java.exe: started from jre\bin the server stops with "Unable to access jarfile Server.jar".
+    public override string? GetWorkingDirectory(GameServer server) => server.InstallPath;
     public override int    DefaultPort     => 14159;
     public override int    DefaultQueryPort => 27015;
     public override int    DefaultMaxPlayers => 32;
