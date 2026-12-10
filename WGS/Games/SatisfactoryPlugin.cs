@@ -262,17 +262,9 @@ public class SatisfactoryPlugin : GamePluginBase, IWorkshopPlugin, IRestPlayersP
     public override string BuildStartArguments(GameServer s)
         => $"FactoryGame -log -unattended -Port={s.ServerPort} -ServerQueryPort={s.QueryPort} -ReliablePort={s.ServerPort + 1111} -multihome=0.0.0.0";
 
-    public override Dictionary<string, string> GetDefaultSettings() => new()
-    {
-        ["autosaveInterval"] = "300",
-    };
+    // The autosave interval is a server option of the game itself (Server Manager > Server Settings, applied through
+    // the server API and kept with the save). A WGS field for it did nothing, so it was removed.
+    public override Dictionary<string, string> GetDefaultSettings() => new();
 
-    public override List<ConfigField> GetConfigFields()
-    {
-        var fields = BaseFields();
-        fields.AddRange([
-            new() { Key = "autosaveInterval", Label = "Autosave (s)", FieldType = ConfigFieldType.Number, DefaultValue = "300", Min = 60, Max = 3600 },
-        ]);
-        return fields;
-    }
+    public override List<ConfigField> GetConfigFields() => BaseFields();
 }

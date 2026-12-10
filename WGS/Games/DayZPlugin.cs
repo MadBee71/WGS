@@ -66,6 +66,35 @@ public class DayZPlugin : GamePluginBase, IWorkshopPlugin, IWipePlugin, IA2SQuer
 
     public IEnumerable<string> GetFullWipePaths(GameServer server) => GetMapWipePaths(server);
 
+    // Name, password and player limit are written into the server's own config file (serverDZ.cfg by default). Each is a
+    // line like  hostname = "name";  - only those three values are replaced and everything else, comments included, stays.
+    // An empty password field leaves a password already in the file alone. Needs the DayZ server files, which only
+    // download with a Steam account that owns the game, so this has been checked against the file format only.
+    public override Task PreStartAsync(GameServer s)
+    {
+        var cfg = S(s, "configFile", "serverDZ.cfg");
+        var file = Path.IsPathRooted(cfg) ? cfg : Path.Combine(s.InstallPath, cfg);
+        if (!File.Exists(file)) return Task.CompletedTask;
+        var text = File.ReadAllText(file);
+        var name = (string.IsNullOrWhiteSpace(s.ServerName) ? s.DisplayName : s.ServerName).Replace("\r", "").Replace("\n", "").Replace("\"", "'");
+        text = SetCfgValue(text, "hostname", $"\"{name}\"");
+        text = SetCfgValue(text, "maxPlayers", Math.Max(1, s.MaxPlayers).ToString());
+        if (!string.IsNullOrEmpty(s.ServerPassword))
+            text = SetCfgValue(text, "password", $"\"{s.ServerPassword.Replace("\r", "").Replace("\n", "").Replace("\"", "'")}\"");
+        var tmp = file + ".wgs-tmp";
+        File.WriteAllText(tmp, text, new System.Text.UTF8Encoding(false));
+        IniEdit.BackupOnce(file);
+        File.Move(tmp, file, true);
+        return Task.CompletedTask;
+    }
+
+    // Replaces the value of "key = value;" (first match at the start of a line); the text after the semicolon stays.
+    public static string SetCfgValue(string text, string key, string value)
+        => new System.Text.RegularExpressions.Regex(
+                @"^([ \t]*" + System.Text.RegularExpressions.Regex.Escape(key) + @"[ \t]*=[ \t]*)(""[^""]*""|[^;\r\n]*?)([ \t]*;)",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Multiline)
+            .Replace(text, m => m.Groups[1].Value + value + m.Groups[3].Value, 1);
+
     public override string? GetStopCommand(GameServer server) => "#shutdown";
 
     public override Dictionary<string, string> GetDefaultSettings() => new()

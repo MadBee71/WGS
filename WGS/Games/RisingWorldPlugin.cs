@@ -23,22 +23,31 @@ public class RisingWorldPlugin : GamePluginBase, IWorkshopPlugin
     public override int    DefaultMaxPlayers => 16;
     protected override bool FilterUnityShaderNoise => true;
 
+    // Command-line overrides are "+Key=Value" (the server logs "ARG: Override ..." for each; checked 10.12.2026).
     public override string BuildStartArguments(GameServer s)
-        => $"-batchmode -nographics " +
-           $"+server_name=\"{s.ServerName}\" +Server_Port={s.ServerPort} " +
-           $"+Server_QueryPort={s.QueryPort} +Settings_MaxPlayers={s.MaxPlayers}";
+    {
+        var args = $"-batchmode -nographics " +
+                   $"+Server_Name=\"{s.ServerName.Replace("\"", "'")}\" +Server_Port={s.ServerPort} " +
+                   $"+Server_QueryPort={s.QueryPort} +Settings_MaxPlayers={s.MaxPlayers}";
+        if (!string.IsNullOrEmpty(s.ServerPassword)) args += $" +Server_Password=\"{s.ServerPassword.Replace("\"", "")}\"";
+        // Only used when a new world is created. Earlier versions offered "default"/"creative"/"adventure".
+        var mode = S(s, "gamemode", "Survival");
+        args += mode.Equals("creative", StringComparison.OrdinalIgnoreCase) ? " +World_GameMode=Creative" : " +World_GameMode=Survival";
+        return args;
+    }
 
     public override Dictionary<string, string> GetDefaultSettings() => new()
     {
-        ["gamemode"] = "default",
+        ["gamemode"] = "Survival",
     };
 
     public override List<ConfigField> GetConfigFields()
     {
         var fields = BaseFields();
         fields.AddRange([
-            new() { Key = "gamemode", Label = "Pelimoodi", FieldType = ConfigFieldType.Dropdown, DefaultValue = "default",
-                    Options = ["default","creative","adventure"] },
+            new() { Key = "gamemode", Label = "Game mode", FieldType = ConfigFieldType.Dropdown, DefaultValue = "Survival",
+                    Options = ["Survival","Creative"],
+                    Description = "Used when a new world is created; an existing world keeps its mode." },
         ]);
         return fields;
     }

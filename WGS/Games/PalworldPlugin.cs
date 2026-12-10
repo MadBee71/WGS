@@ -1,3 +1,4 @@
+using System.IO;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Text;
@@ -57,6 +58,89 @@ public class PalworldPlugin : GamePluginBase, IWorkshopPlugin, IRestPlayersPlugi
             new() { Key = "restApiPort",       Label = "REST API port",  FieldType = ConfigFieldType.Number,   DefaultValue = "21512" },
         ]);
         return fields;
+    }
+
+    // ── PalWorldSettings.ini ──────────────────────────────────────────────────
+    // The server takes its name, passwords and REST/RCON switches only from
+    // Pal\Saved\Config\WindowsServer\PalWorldSettings.ini, one line: OptionSettings=(Key=Value,Key="Text",...).
+    // WGS writes the keys it has fields for and leaves every other option as it is.
+    public static string SettingsFile(GameServer s)
+        => Path.Combine(s.InstallPath, "Pal", "Saved", "Config", "WindowsServer", "PalWorldSettings.ini");
+
+    public override Task PreStartAsync(GameServer s)
+    {
+        var file = SettingsFile(s);
+        var seed = Path.Combine(s.InstallPath, "DefaultPalWorldSettings.ini");
+        string text;
+        if (File.Exists(file)) text = File.ReadAllText(file);
+        else if (File.Exists(seed)) text = File.ReadAllText(seed);
+        else text = "[/Script/Pal.PalGameWorldSettings]\r\nOptionSettings=()\r\n";
+
+        var admin = S(s, "adminPassword", "");
+        if (admin.Length == 0) admin = s.RconPassword ?? "";
+        var set = new List<(string Key, string Value)>
+        {
+            ("ServerName", Quote(string.IsNullOrWhiteSpace(s.ServerName) ? s.DisplayName : s.ServerName)),
+            ("ServerDescription", Quote(S(s, "serverDescription", ""))),
+            ("ServerPlayerMaxNum", Math.Max(1, s.MaxPlayers).ToString()),
+            ("PublicPort", s.ServerPort.ToString()),
+            ("RESTAPIEnabled", "True"),
+            ("RESTAPIPort", RestApiPort(s).ToString()),
+        };
+        // Passwords are written only when set here, so a password that exists in the file is not wiped by an empty field.
+        if (!string.IsNullOrEmpty(s.ServerPassword)) set.Add(("ServerPassword", Quote(s.ServerPassword)));
+        if (admin.Length > 0) set.Add(("AdminPassword", Quote(admin)));
+        if (s.RconPort > 0) { set.Add(("RCONEnabled", "True")); set.Add(("RCONPort", s.RconPort.ToString())); }
+
+        var updated = MergeOptionSettings(text, set);
+        if (updated == null) return Task.CompletedTask;     // unreadable layout: leave the file alone
+        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+        var tmp = file + ".wgs-tmp";
+        File.WriteAllText(tmp, updated, new UTF8Encoding(false));
+        IniEdit.BackupOnce(file);
+        File.Move(tmp, file, true);
+        return Task.CompletedTask;
+    }
+
+    private static string Quote(string v) => "\"" + v.Replace("\"", "'") + "\"";
+
+    /// <summary>Sets keys inside the OptionSettings=(...) tuple. Returns null when the file has no such line.</summary>
+    public static string? MergeOptionSettings(string text, IEnumerable<(string Key, string Value)> set)
+    {
+        int start = text.IndexOf("OptionSettings=(", StringComparison.Ordinal);
+        if (start < 0) return null;
+        int open = start + "OptionSettings=".Length;
+        int depth = 0, end = -1; bool inQ = false;
+        for (int i = open; i < text.Length; i++)
+        {
+            char c = text[i];
+            if (c == '"') inQ = !inQ;
+            else if (!inQ && c == '(') depth++;
+            else if (!inQ && c == ')') { depth--; if (depth == 0) { end = i; break; } }
+            else if (!inQ && (c == '\n') ) return null;
+        }
+        if (end < 0) return null;
+        var inner = text.Substring(open + 1, end - open - 1);
+
+        // split on top-level commas
+        var parts = new List<string>(); var sb = new StringBuilder(); inQ = false; depth = 0;
+        foreach (var c in inner)
+        {
+            if (c == '"') inQ = !inQ;
+            if (!inQ && c == '(') depth++;
+            if (!inQ && c == ')') depth--;
+            if (!inQ && depth == 0 && c == ',') { parts.Add(sb.ToString()); sb.Clear(); }
+            else sb.Append(c);
+        }
+        if (sb.Length > 0) parts.Add(sb.ToString());
+        parts.RemoveAll(string.IsNullOrWhiteSpace);
+
+        foreach (var (key, value) in set)
+        {
+            int idx = parts.FindIndex(p => p.StartsWith(key + "=", StringComparison.Ordinal));
+            if (idx >= 0) parts[idx] = key + "=" + value; else parts.Add(key + "=" + value);
+        }
+        return text.Substring(0, open + 1) + string.Join(",", parts) + text.Substring(end);
     }
 
     // ── REST API player list ──────────────────────────────────────────────────

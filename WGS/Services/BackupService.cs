@@ -684,6 +684,10 @@ public class BackupService
             "enshrouded"       => [Path.Combine(server.InstallPath, "savegame")],
             // Worlds and the game's own backups are in R5\Saved\SaveProfiles; ServerDescription.json ties the server to its
             // world (WorldIslandId) and keeps the invite code - without it the server starts a new world.
+            // Saves are in Bellwright\Saved\SaveGames (the server writes them there; settings are on the command line).
+            "bellwright"       => [BellwrightPlugin.SaveGamesDir(server)],
+            // Worlds (with the game's own rolling backup) are in saved_worlds; config.json holds the world name and the settings.
+            "romestead"        => [RomesteadPlugin.SavedWorldsDir(server), RomesteadPlugin.ConfigFile(server)],
             "windrose"         => [WindRosePlugin.SaveProfilesDir(server), WindRosePlugin.DescriptionFile(server)],
             // Sapiens is started with --savedir <install>\savedata; the worlds are under sapiens\players.
             "sapiens"          => [Path.Combine(SapiensPlugin.SaveRoot(server), "sapiens", "players"), Path.Combine(SapiensPlugin.SaveRoot(server), "sapiens", "mods")],

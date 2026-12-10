@@ -1,3 +1,4 @@
+using System.IO;
 using WGS.Models;
 
 namespace WGS.Games;
@@ -35,6 +36,32 @@ public class MordhauPlugin : GamePluginBase, IWorkshopPlugin, IA2SQueryPlugin
     public int GetA2SPort(Models.GameServer server) => server.QueryPort > 0 ? server.QueryPort : DefaultQueryPort;
     public override string BuildStartArguments(GameServer s) =>
         $"MORDHAU -Port={s.ServerPort} -QueryPort={s.QueryPort} -MaxPlayers={s.MaxPlayers} -log";
+
+    // Name, slots and password come from Mordhau\Saved\Config\WindowsServer\Game.ini (section MordhauGameSession).
+    // Only keys WGS has fields for are written; an empty password field leaves an existing password alone.
+    public static string GameIni(GameServer s) => Path.Combine(s.InstallPath, "Mordhau", "Saved", "Config", "WindowsServer", "Game.ini");
+    private const string SessionSection = "/Script/Mordhau.MordhauGameSession";
+
+    public override Task PreStartAsync(GameServer s)
+    {
+        IniEdit.Apply(GameIni(s), null, lines =>
+        {
+            var name = IniEdit.Clean(string.IsNullOrWhiteSpace(s.ServerName) ? s.DisplayName : s.ServerName);
+            IniEdit.Set(lines, SessionSection, "ServerName", name);
+            IniEdit.Set(lines, SessionSection, "MaxSlots", Math.Max(1, s.MaxPlayers).ToString());
+            if (!string.IsNullOrEmpty(s.ServerPassword)) IniEdit.Set(lines, SessionSection, "ServerPassword", IniEdit.Clean(s.ServerPassword));
+            // RCON (kick, ban, player list, shutdown) is off until the server has a password and a port.
+            if (!string.IsNullOrWhiteSpace(s.RconPassword) && s.RconPort > 0)
+            {
+                IniEdit.Set(lines, SessionSection, "RconPassword", IniEdit.Clean(s.RconPassword));
+                IniEdit.Set(lines, SessionSection, "RconPort", s.RconPort.ToString());
+            }
+        });
+        return Task.CompletedTask;
+    }
+
+    // Clean stop over RCON (used only when an RCON password and port are set; otherwise Stop ends the process as before).
+    public override string[]? GetRconStopCommand(GameServer server) => ["shutdown"];
 
     public override Dictionary<string, string> GetDefaultSettings() => new();
 

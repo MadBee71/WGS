@@ -26,7 +26,15 @@ public class BarotraumaPlugin : GamePluginBase, IWorkshopPlugin, IA2SQueryPlugin
 
     public string A2SHost => "127.0.0.1";
     public int GetA2SPort(Models.GameServer server) => server.QueryPort > 0 ? server.QueryPort : DefaultQueryPort;
-    public override string BuildStartArguments(GameServer s) => $"-port {s.ServerPort}";
+    // Name, password, player limit and ports are command-line options of DedicatedServer.exe; the server writes them
+    // into serversettings.xml (checked 10.12.2026).
+    public override string BuildStartArguments(GameServer s)
+    {
+        var args = $"-name \"{(string.IsNullOrWhiteSpace(s.ServerName) ? s.DisplayName : s.ServerName).Replace("\"", "'")}\" -port {s.ServerPort} -maxplayers {Math.Max(1, s.MaxPlayers)}";
+        if (s.QueryPort > 0 && s.QueryPort != s.ServerPort) args += $" -queryport {s.QueryPort}";
+        if (!string.IsNullOrEmpty(s.ServerPassword)) args += $" -password \"{s.ServerPassword.Replace("\"", "")}\"";
+        return args;
+    }
 
     public override Dictionary<string, string> GetDefaultSettings() => new();
 

@@ -2,6 +2,7 @@ using System.IO;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 using WGS.Models;
 
 namespace WGS.Games;
@@ -15,7 +16,7 @@ public class Wreckfest2Plugin : GamePluginBase, IA2SQueryPlugin
     public override int    SteamAppId    => 3519390;
     public override int    GameStoreAppId => 1203190;
     public override string Executable    => "Wreckfest2.exe";
-    public override bool   RequiresSteamLogin    => true;
+    public override bool   RequiresSteamLogin    => false;   // the server (app 3519390) downloads anonymously - checked 10.12.2026
     public override bool   UseNativeConsole      => true;
     public override int    SteamClientAppId   => 1203190;
     public override int    DefaultPort        => 30100;
@@ -77,17 +78,16 @@ public class Wreckfest2Plugin : GamePluginBase, IA2SQueryPlugin
     {
         var password    = S(server, "password", "");
         var adminId     = S(server, "adminSteamId", "");
-        var laps        = int.TryParse(S(server, "laps", "3"), out var l) ? l : 3;
-        var gameMode    = S(server, "gameModeId", "bangerrace");
-        var levelId     = S(server, "levelId", "track02_1");
-        var weatherPath = S(server, "weatherPath", "data/property/weather/sandpit_cloudy_2_b.weat");
-        var damageId    = S(server, "vehicleDamageId", "realistic");
         var botCount    = int.TryParse(S(server, "botCount", "0"), out var b) ? b : 0;
         var carType     = S(server, "carType", "");
         var savePath    = SavePath(server);
 
         MigrateLegacySaveDataIfNeeded(server);
         Directory.CreateDirectory(savePath);
+
+        // The event loop (the rotation of tracks, modes, laps, bots ...) is a file the game makes itself. WGS's own
+        // settings are applied to a copy of it, "wgs_loop", which the server is then told to use.
+        var loopName = BuildEventLoop(server, savePath, botCount, carType);
 
         // --- server_config.scnf ---
         var cfgPath = Path.Combine(savePath, "server_config.scnf");
@@ -119,7 +119,7 @@ public class Wreckfest2Plugin : GamePluginBase, IA2SQueryPlugin
     "game server config": [
         {
             "cup list": "",
-            "event loop name": "default_loop",
+            "event loop name": "{{loopName}}",
             "countdown time": 100000,
             "voting time": 20000,
             "flags": "idle kicker disabled",
@@ -146,7 +146,7 @@ public class Wreckfest2Plugin : GamePluginBase, IA2SQueryPlugin
             var gs = root["game server config"]?.AsArray()?[0]?.AsObject();
             if (gs != null)
             {
-                gs["event loop name"] = "default_loop";
+                gs["event loop name"] = loopName;
                 gs.Remove("default event");
             }
             await File.WriteAllTextAsync(cfgPath,
@@ -211,15 +211,100 @@ public class Wreckfest2Plugin : GamePluginBase, IA2SQueryPlugin
         }
     }
 
+
+    // ── Event loop ───────────────────────────────────────────────────────────
+    // Saves\default_loop.becl is written by the game on the first start: { "events": [ { "level": [ { "level id",
+    // "weather path", "ai set path", "game mode id" } ], "rules": [ { "laps", "time limit", "max number of participants",
+    // "vehicle damage id", ... } ], "car restriction": [], "bot count": 8 }, ... ] }. The server is told which loop to use
+    // by "event loop name" (a file name without .becl in the save folder - checked on build 0.384373: a "wgs_loop.becl" is
+    // loaded as 'wgs_loop'). Game modes and damage ids in the current build: bangerrace, demolitionderby, suiciderace,
+    // gauntlet, waypointrace / normal, realistic, wrecker (data\property\settings\damage).
+    private const string LoopFileName = "wgs_loop";
+
+    public static readonly string[] GameModes = ["bangerrace", "demolitionderby", "suiciderace", "gauntlet", "waypointrace"];
+
+    private static string Val(GameServer s, string key, string fallback)
+        => s.GameSpecificSettings.TryGetValue(key, out var v) ? v : fallback;
+
+    private static JObject? LevelOf(JObject e) => (e["level"] as JArray)?.FirstOrDefault() as JObject;
+    private static JObject? RulesOf(JObject e) => (e["rules"] as JArray)?.FirstOrDefault() as JObject;
+
+    /// <summary>Writes Saves\wgs_loop.becl from the game's own default_loop.becl with WGS's settings applied and returns the
+    /// loop name for server_config.scnf. Before the game has made default_loop.becl (first start) or when it cannot be read,
+    /// the game's own loop is used unchanged.</summary>
+    private static string BuildEventLoop(GameServer server, string savePath, int botCount, string carType)
+    {
+        const string gameLoop = "default_loop";
+        var basePath = Path.Combine(savePath, gameLoop + ".becl");
+        if (!File.Exists(basePath)) return gameLoop;
+
+        JObject root;
+        try { root = JObject.Parse(File.ReadAllText(basePath).TrimStart('\uFEFF')); }
+        catch { return gameLoop; }
+        if (root["events"] is not JArray src) return gameLoop;
+        var events = src.OfType<JObject>().Select(e => (JObject)e.DeepClone()).ToList();
+        if (events.Count == 0) return gameLoop;
+
+        // Only the events of one game mode (ignored when none of the events has it).
+        var mode = Val(server, "loopMode", "").Trim();
+        if (mode.Length > 0)
+        {
+            var only = events.Where(e => string.Equals((string?)LevelOf(e)?["game mode id"], mode, StringComparison.OrdinalIgnoreCase)).ToList();
+            if (only.Count > 0) events = only;
+        }
+
+        // Start with this track: the list is turned so that it comes first, the order stays the same after it.
+        var start = Val(server, "loopStartLevel", "").Trim();
+        if (start.Length > 0)
+        {
+            var i = events.FindIndex(e => string.Equals((string?)LevelOf(e)?["level id"], start, StringComparison.OrdinalIgnoreCase));
+            if (i > 0) events = [.. events.Skip(i), .. events.Take(i)];
+        }
+
+        int.TryParse(Val(server, "loopLaps", "0"), out var laps);
+        var damage  = Val(server, "loopDamage", "").Trim();
+        var weather = Val(server, "loopWeather", "").Trim();
+        var maxPlayers = server.MaxPlayers > 0 ? Math.Clamp(server.MaxPlayers, 1, 24) : 0;
+
+        foreach (var e in events)
+        {
+            var level = LevelOf(e);
+            var rules = RulesOf(e);
+
+            // Loops the game made on older builds name the AI set "career/..."; the current build looks in "runtime/career/..."
+            // and answers every event with "Invalid AI set path".
+            if (level?["ai set path"] is JValue { Type: JTokenType.String } ai && ((string?)ai)?.StartsWith("career/", StringComparison.OrdinalIgnoreCase) == true)
+                level["ai set path"] = "runtime/" + (string)ai!;
+
+            if (weather.Length > 0 && level != null) level["weather path"] = weather;
+            if (rules != null)
+            {
+                if (laps > 0) rules["laps"] = laps;
+                if (damage.Length > 0) rules["vehicle damage id"] = damage;
+                if (maxPlayers > 0) rules["max number of participants"] = maxPlayers;
+            }
+            e["bot count"] = Math.Max(0, botCount);
+            if (carType.Length > 0)
+                e["car restriction"] = new JArray(new JObject { ["allowed car type"] = carType, ["flags"] = "" });
+        }
+
+        var path = Path.Combine(savePath, LoopFileName + ".becl");
+        var tmp = path + ".wgs.tmp";
+        File.WriteAllText(tmp, new JObject { ["events"] = new JArray(events) }.ToString(Formatting.Indented), new System.Text.UTF8Encoding(false));
+        IniEdit.BackupOnce(path);
+        File.Move(tmp, path, overwrite: true);
+        return LoopFileName;
+    }
+
     public override Dictionary<string, string> GetDefaultSettings() => new()
     {
         ["password"]        = "",
         ["adminSteamId"]    = "",
-        ["laps"]            = "3",
-        ["gameModeId"]      = "bangerrace",
-        ["levelId"]         = "track02_1",
-        ["weatherPath"]     = "data/property/weather/sandpit_cloudy_2_b.weat",
-        ["vehicleDamageId"] = "realistic",
+        ["loopLaps"]        = "0",
+        ["loopMode"]        = "",
+        ["loopDamage"]      = "",
+        ["loopStartLevel"]  = "",
+        ["loopWeather"]     = "",
         ["botCount"]        = "0",
         ["carType"]         = "",
     };
@@ -230,17 +315,23 @@ public class Wreckfest2Plugin : GamePluginBase, IA2SQueryPlugin
         fields.AddRange([
             new() { Key = "password",        Label = "Server password", FieldType = ConfigFieldType.Text,     DefaultValue = "" },
             new() { Key = "adminSteamId",    Label = "Admin Steam ID",  FieldType = ConfigFieldType.Text,     DefaultValue = "" },
-            new() { Key = "laps",            Label = "Lap count",       FieldType = ConfigFieldType.Slider,   DefaultValue = "3",  Min = 1, Max = 20 },
-            new() { Key = "gameModeId",      Label = "Game mode",       FieldType = ConfigFieldType.Dropdown, DefaultValue = "bangerrace",
-                    Options = ["bangerrace", "deathmatch", "suiciderace"] },
-            new() { Key = "vehicleDamageId", Label = "Vehicle damage",  FieldType = ConfigFieldType.Dropdown, DefaultValue = "realistic",
-                    Options = ["realistic", "normal", "hard", "easy"] },
+            new() { Key = "loopLaps",        Label = "Laps (all events)", FieldType = ConfigFieldType.Slider,   DefaultValue = "0", Min = 0, Max = 20,
+                    Description = "0 = every event keeps its own number of laps." },
+            new() { Key = "loopMode",        Label = "Only this game mode", FieldType = ConfigFieldType.Dropdown, DefaultValue = "",
+                    Options = ["", "bangerrace", "demolitionderby", "suiciderace", "gauntlet", "waypointrace"],
+                    Description = "Empty = all modes. Only the events of this mode are played (all events if the loop has none)." },
+            new() { Key = "loopDamage",      Label = "Vehicle damage",    FieldType = ConfigFieldType.Dropdown, DefaultValue = "",
+                    Options = ["", "normal", "realistic", "wrecker"],
+                    Description = "Empty = every event keeps its own setting." },
             new() { Key = "carType",         Label = "Car restriction",  FieldType = ConfigFieldType.Dropdown, DefaultValue = "",
                     Options = ["", "car01", "car02", "car03", "car04", "car05", "car05_half", "car06", "car07", "car08",
                                "car09", "car10", "car11", "car12", "car13", "car14", "motorhome", "school_bus", "car15", "car16"] },
-            new() { Key = "levelId",         Label = "Default map",     FieldType = ConfigFieldType.Text,     DefaultValue = "track02_1" },
-            new() { Key = "weatherPath",     Label = "Weather path",    FieldType = ConfigFieldType.Text,     DefaultValue = "data/property/weather/sandpit_cloudy_2_b.weat" },
-            new() { Key = "botCount",        Label = "Bot count",       FieldType = ConfigFieldType.Slider,   DefaultValue = "0", Min = 0, Max = 24 },
+            new() { Key = "loopStartLevel",  Label = "First track",       FieldType = ConfigFieldType.Text,     DefaultValue = "",
+                    Description = "Track id, for example track02_1. Empty = the game's own order. The rotation starts here and goes on in the same order." },
+            new() { Key = "loopWeather",     Label = "Weather path (all events)", FieldType = ConfigFieldType.Text, DefaultValue = "",
+                    Description = "For example data/property/weather/sandpit_cloudy_2_b.weat. Empty = every track keeps its own weather." },
+            new() { Key = "botCount",        Label = "Bot count",       FieldType = ConfigFieldType.Slider,   DefaultValue = "0", Min = 0, Max = 24,
+                    Description = "Bots in every event. 0 = none." },
         ]);
         return fields;
     }

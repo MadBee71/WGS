@@ -1,5 +1,5 @@
 #define AppName "Windows Game Server"
-#define AppVersion "1.5.51"
+#define AppVersion "1.5.52"
 #define AppPublisher "MadBee71"
 #define AppURL "https://wgsserver.com"
 #define AppExeName "WindowsGameServer.exe"

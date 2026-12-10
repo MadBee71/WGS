@@ -39,7 +39,11 @@ public class InsurgencySandstormPlugin : GamePluginBase, IWorkshopPlugin, IA2SQu
     {
         var map      = S(s, "map",      "Farmhouse");
         var scenario = S(s, "scenario", "Scenario_Farmhouse_Checkpoint_Security");
-        return $"{map}?Scenario={scenario} -Port={s.ServerPort} -QueryPort={s.QueryPort} -MaxPlayers={s.MaxPlayers} -log";
+        // Checked on the real server with A2S: the player limit and the password go in the map URL (?MaxPlayers=, ?Password=),
+        // the name is -Hostname=. "-MaxPlayers=" and "-Password=" as separate switches are ignored (max stayed 32, no password).
+        var pw   = string.IsNullOrEmpty(s.ServerPassword) ? "" : $"?Password={s.ServerPassword.Replace("\"", "").Replace(" ", "")}";
+        var name = (string.IsNullOrWhiteSpace(s.ServerName) ? s.DisplayName : s.ServerName).Replace("\"", "'");
+        return $"{map}?Scenario={scenario}?MaxPlayers={Math.Max(1, s.MaxPlayers)}{pw} -Port={s.ServerPort} -QueryPort={s.QueryPort} -Hostname=\"{name}\" -log";
     }
 
     public override Dictionary<string, string> GetDefaultSettings() => new()

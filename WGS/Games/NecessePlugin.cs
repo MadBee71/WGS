@@ -30,7 +30,9 @@ public class NecessePlugin : GamePluginBase, IWorkshopPlugin, IA2SQueryPlugin
     public override string BuildStartArguments(GameServer s)
     {
         var world = S(s, "worldName", "MyWorld");
-        return $"-jar Server.jar -world \"{world}\" -port {s.ServerPort} -slots {s.MaxPlayers}";
+        // -password is listed in the server's own -help (checked 10.12.2026); blank means no password.
+        var pw = string.IsNullOrEmpty(s.ServerPassword) ? "" : $" -password \"{s.ServerPassword.Replace("\"", "")}\"";
+        return $"-jar Server.jar -world \"{world}\" -port {s.ServerPort} -slots {s.MaxPlayers}{pw}";
     }
 
     public override string? GetStopCommand(GameServer server) => "stop";

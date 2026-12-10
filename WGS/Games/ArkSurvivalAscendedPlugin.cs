@@ -54,6 +54,8 @@ public class ArkSurvivalAscendedPlugin : GamePluginBase, IWipePlugin, IA2SQueryP
         // GetRconStopCommand above actually connects to the port the server is really listening on.
         // Verified against ARK:SA's own startup-parameter docs (XGamingServer) — same
         // ?-delimited RCONEnabled/RCONPort/ServerAdminPassword syntax as ARK:SE.
+        // The join password is the ?ServerPassword= option (same as ARK: Survival Evolved).
+        if (!string.IsNullOrEmpty(s.ServerPassword)) args += $"?ServerPassword={s.ServerPassword}";
         if (!string.IsNullOrWhiteSpace(s.RconPassword))
         {
             var rconPort = s.RconPort > 0 ? s.RconPort : s.ServerPort + 10;
