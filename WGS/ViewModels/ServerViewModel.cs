@@ -1360,6 +1360,19 @@ public partial class ServerViewModel : BaseViewModel, IDisposable
             return;
         }
         var gameUpdate = latest != null && !(installed != null && installed == latest);
+        if (gameUpdate && UpdateGuard.IsBlocked(Server.Id, latest))
+        {
+            // The last attempt at this very build did not take; do not stop the server again for it.
+            gameUpdate = false;
+            if (mods.Count == 0)
+            {
+                if (modCheckFailed) return;
+                StopPendingUpdateTimer();
+                LogUpdateNotice($"[AutoUpdate] ⚠ Build {latest} did not install last time (installed: {installed ?? "unknown"}) — not trying it again automatically. Use Update or Validate by hand.", ConsoleMessageType.Warning);
+                return;
+            }
+        }
+        else if (!gameUpdate) UpdateGuard.Clear(Server.Id);
         if (!gameUpdate && mods.Count == 0)
         {
             if (modCheckFailed) return;   // do not forget an update that may be waiting
@@ -1419,7 +1432,23 @@ public partial class ServerViewModel : BaseViewModel, IDisposable
             // StopPerfMonitoring called by OnStatusChanged
 
             if (gameUpdate)
+            {
                 await InstallAsync(); // runs SteamCMD update (and its own backup when backups are enabled)
+                if (latest != null)
+                {
+                    if (!UpdateGuard.Reached(plugin, Server, latest))
+                    {
+                        AppendLog($"[AutoUpdate] ⚠ The update finished but the installed build is still {plugin.GetSteamInstalledBuildId(Server) ?? "unknown"}, not {latest} — checking the game files once.", ConsoleMessageType.Warning);
+                        await RunValidateAsync();
+                    }
+                    if (UpdateGuard.Reached(plugin, Server, latest)) UpdateGuard.Clear(Server.Id);
+                    else
+                    {
+                        UpdateGuard.MarkFailed(Server.Id, latest);
+                        AppendLog($"[AutoUpdate] ⚠ Steam lists build {latest}, but SteamCMD had nothing more to install and the installed build stays {plugin.GetSteamInstalledBuildId(Server) ?? "unknown"}. The server is started as it is and this build is not tried again automatically.", ConsoleMessageType.Warning);
+                    }
+                }
+            }
             else if (Server.BackupEnabled && !Server.BackupOnShutdown && !Server.BackupOnStart)
             {
                 try { await _backup.CreateBackupAsync(Server); }

@@ -565,6 +565,9 @@ public class Worker(ILogger<Worker> logger) : BackgroundService
             catch (Exception ex) { logger.LogWarning(ex, "Could not check mod updates of {Server}", cfg.DisplayName); }
         }
         var gameUpdate = latest != null && !(installed != null && installed == latest);
+        if (gameUpdate && UpdateGuard.IsBlocked(cfg.Id, latest))
+            gameUpdate = false;   // the last attempt at this very build did not take; not again until Steam offers another
+        else if (!gameUpdate) UpdateGuard.Clear(cfg.Id);
         if (!gameUpdate && mods.Count == 0) return false;
 
         bool Empty() => !live.PlayerCountUnknown && live.CurrentPlayers == 0;
@@ -591,7 +594,25 @@ public class Worker(ILogger<Worker> logger) : BackgroundService
                 catch (Exception ex) { logger.LogWarning(ex, "Backup after shutdown failed for {Server}", cfg.DisplayName); }
             }
             if (gameUpdate)
+            {
                 await backend.InstallAsync(FindFresh(config, cfg.Id) ?? cfg);
+                if (latest != null)
+                {
+                    var check = FindFresh(config, cfg.Id) ?? cfg;
+                    if (!UpdateGuard.Reached(plugin, check, latest))
+                    {
+                        logger.LogWarning("{Server}: update finished but the installed build is still {Now}, not {New} — validating once",
+                            cfg.DisplayName, plugin.GetSteamInstalledBuildId(check) ?? "unknown", latest);
+                        await backend.ValidateAsync(check);
+                    }
+                    if (UpdateGuard.Reached(plugin, check, latest)) UpdateGuard.Clear(cfg.Id);
+                    else
+                    {
+                        UpdateGuard.MarkFailed(cfg.Id, latest);
+                        logger.LogError("{Server}: build {New} could not be installed; starting with what is installed and not retrying this build automatically", cfg.DisplayName, latest);
+                    }
+                }
+            }
             else if (cfg.BackupEnabled && !cfg.BackupOnShutdown && !cfg.BackupOnStart)
             {
                 try { await backup.CreateBackupAsync(cfg); }
