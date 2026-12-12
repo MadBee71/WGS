@@ -37,7 +37,9 @@ public class ASKAPlugin : GamePluginBase, IWorkshopPlugin, IA2SQueryPlugin
     // password set in WGS never reached the game.
     public override string BuildStartArguments(GameServer s) => $"-propertiesPath \"{PropertiesPath(s)}\"";
 
-    // AskaServer.bat sets this; the server uses the game's app id for Steam.
+    // AskaServer.bat sets this; the server uses the game's app id for Steam. The same id is also written to
+    // steam_appid.txt next to the server: a fresh install failed Steam startup without it (GitHub issue #20).
+    public override int    SteamClientAppId => 1898300;
     public override Dictionary<string, string> GetProcessEnvironmentVariables(GameServer server) => new() { ["SteamAppId"] = "1898300" };
 
     public override Task PreStartAsync(GameServer s)

@@ -1774,7 +1774,7 @@ public partial class ServerViewModel : BaseViewModel, IDisposable
             if (string.IsNullOrWhiteSpace(response)) { Server.PlayerCountUnknown = true; return; }
             parsed = Services.PlayerParserService.Parse(Plugin.EngineFamily, response);
         }
-        else if (Plugin is Games.IA2SQueryPlugin or Games.MinecraftPluginBase || Server.GameId == "factorio")
+        else if (Plugin is Games.IA2SQueryPlugin or Games.MinecraftPluginBase or Games.BedrockPlugin || Server.GameId == "factorio")
         {
             viaBackend = true;
             // A2S query, Minecraft SLP fallback when RCON isn't connected, or Factorio's

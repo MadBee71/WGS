@@ -995,6 +995,14 @@ public class LocalServerBackend : IServerBackend
                 parsed[i].ConnectedSeconds = known[i].ConnectedSeconds;
             }
         }
+        else if (plugin is BedrockPlugin bedrock)
+        {
+            // Only a count is available (no names). No answer = unknown, never an empty server.
+            var online = await bedrock.QueryPlayerCountAsync(server);
+            if (online == null) { server.PlayerCountUnknown = true; return []; }
+            server.PlayerCountUnknown = false;
+            parsed = Enumerable.Range(0, online.Value).Select(_ => new OnlinePlayer { Name = "?" }).ToList();
+        }
         else if (server.GameId == "factorio")
         {
             // Factorio has neither a Source-compatible A2S query nor a REST players endpoint —

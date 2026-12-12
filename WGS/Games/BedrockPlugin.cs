@@ -21,6 +21,37 @@ public class BedrockPlugin : GamePluginBase
     public override int     StopCommandTimeoutSeconds        => 90;
 
     private static readonly HttpClient _http = new();
+    private static readonly HttpClient _queryHttp = new() { Timeout = TimeSpan.FromSeconds(3) };
+
+    /// <summary>
+    /// Player count from the running server: since Bedrock moved to NetherNet it answers
+    /// GET http://127.0.0.1:{server-port}/v1/join with "players" and "maxPlayers" (GitHub issue #19).
+    /// Null when there is no usable answer (still starting, or an older server without the endpoint) —
+    /// that means "unknown", never "empty".
+    /// </summary>
+    public async Task<int?> QueryPlayerCountAsync(GameServer s)
+    {
+        try
+        {
+            var json = await _queryHttp.GetStringAsync($"http://127.0.0.1:{QueryPortFromConfig(s)}/v1/join");
+            using var doc = JsonDocument.Parse(json);
+            return doc.RootElement.TryGetProperty("players", out var p) && p.TryGetInt32(out var n) && n >= 0 ? n : null;
+        }
+        catch { return null; }
+    }
+
+    // The port the server really listens on is the one in server.properties (it may have been edited by hand).
+    private int QueryPortFromConfig(GameServer s)
+    {
+        try
+        {
+            foreach (var line in File.ReadLines(Path.Combine(s.InstallPath, "server.properties")))
+                if (line.StartsWith("server-port=", StringComparison.Ordinal) && int.TryParse(line["server-port=".Length..].Trim(), out var port))
+                    return port;
+        }
+        catch { }
+        return s.ServerPort > 0 ? s.ServerPort : DefaultPort;
+    }
 
     // Community-maintained JSON index of all Bedrock server releases and their download URLs.
     // Much more reliable than scraping Minecraft's own download page HTML.
