@@ -96,7 +96,11 @@ public class ConfigService
     public string SortMode               { get; set; } = "name-asc";
     /// <summary>Colour theme name (see ThemeService). Applied when WGS starts.</summary>
     public string Theme                  { get; set; } = "Default";
-    public bool   HasSeenOnboarding      { get; set; } = false;
+    public const string StartNormal = "Normal", StartMaximized = "Maximized", StartInTray = "Minimized to tray";
+    public static readonly string[] StartWindowModes = [StartNormal, StartMaximized, StartInTray];
+    /// <summary>How the window is shown when WGS starts (one of <see cref="StartWindowModes"/>).</summary>
+    public string WindowAtStartup        { get; set; } = StartNormal;
+    public bool   HasSeenOnboarding     { get; set; } = false;
     public bool   HasSeenNewGamesNotice  { get; set; } = false;
     public bool   OptimizeRamBeforeStart { get; set; } = false;
     public bool   HealthCheckEnabled     { get; set; } = true;
@@ -163,7 +167,8 @@ public class ConfigService
         bool   ServiceModeEnabled = false,
         string ServiceModeUrl = "http://localhost:8766",
         string ServiceModeToken = "",
-        string Theme = "Default");
+        string Theme = "Default",
+        string WindowAtStartup = StartNormal);
 
     private void LoadSettings()
     {
@@ -202,6 +207,7 @@ public class ConfigService
             ServiceModeUrl     = string.IsNullOrEmpty(d.ServiceModeUrl) ? "http://localhost:8766" : d.ServiceModeUrl;
             ServiceModeToken   = d.ServiceModeToken;
             Theme              = string.IsNullOrWhiteSpace(d.Theme) ? "Default" : d.Theme;
+            WindowAtStartup    = StartWindowModes.Contains(d.WindowAtStartup) ? d.WindowAtStartup : StartNormal;
         }
         catch { }
     }
@@ -216,7 +222,7 @@ public class ConfigService
             EnableUPnP, SortMode, CrashPredictionLowMemOnly, CrashPredictionLowMemPercent,
             CrashPredictionHighCpuOnly, CrashPredictionHighCpuPercent, HasSeenOnboarding,
             HasSeenNewGamesNotice, OptimizeRamBeforeStart, HealthCheckEnabled, HealthCheckFailThreshold, HealthCheckAction,
-            ServiceModeEnabled, ServiceModeUrl, ServiceModeToken, Theme);
+            ServiceModeEnabled, ServiceModeUrl, ServiceModeToken, Theme, WindowAtStartup);
         WriteAtomic(SettingsFile, JsonConvert.SerializeObject(d, Formatting.Indented));
     }
 

@@ -36,6 +36,7 @@ public static class GameRegistry
         Register(new SunkenlandPlugin());
         Register(new WindRosePlugin());
         Register(new RomesteadPlugin());
+        Register(new StormforgePlugin());
         Register(new BellwrightPlugin());
         Register(new EnshroudedPlugin());
         Register(new IcarusPlugin());

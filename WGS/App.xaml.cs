@@ -166,6 +166,31 @@ public partial class App : System.Windows.Application
         ShutdownMode = System.Windows.ShutdownMode.OnExplicitShutdown;
 
         Exit += OnApplicationExit;
+
+        ShowMainWindow(config.WindowAtStartup);
+    }
+
+    private void ShowMainWindow(string mode)
+    {
+        var window = new MainWindow();
+        MainWindow = window;
+
+        if (mode == ConfigService.StartInTray)
+        {
+            // Shown minimized and hidden at once: the window is loaded as usual, only not on screen.
+            window.WindowState = System.Windows.WindowState.Minimized;
+            window.ShowActivated = false;
+            window.ShowInTaskbar = false;
+            window.Show();
+            window.Hide();
+            window.ShowInTaskbar = true;
+            window.ShowActivated = true;
+            return;
+        }
+
+        window.Show();
+        // After Show: the maximize size hook (MainWindow.WndProc) is in place by then.
+        if (mode == ConfigService.StartMaximized) window.WindowState = System.Windows.WindowState.Maximized;
     }
 
     /// <summary>Set to true before a self-update restart so OnApplicationExit leaves servers running for reattach.</summary>

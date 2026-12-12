@@ -688,6 +688,8 @@ public class BackupService
             "bellwright"       => [BellwrightPlugin.SaveGamesDir(server)],
             // Worlds (with the game's own rolling backup) are in saved_worlds; config.json holds the world name and the settings.
             "romestead"        => [RomesteadPlugin.SavedWorldsDir(server), RomesteadPlugin.ConfigFile(server)],
+            // Worlds are in <install>\Saves\Worlds; settings.json holds the id of the world the server loads.
+            "stormforge"       => [StormforgePlugin.SavesDir(server), StormforgePlugin.SettingsFile(server)],
             "windrose"         => [WindRosePlugin.SaveProfilesDir(server), WindRosePlugin.DescriptionFile(server)],
             // Sapiens is started with --savedir <install>\savedata; the worlds are under sapiens\players.
             "sapiens"          => [Path.Combine(SapiensPlugin.SaveRoot(server), "sapiens", "players"), Path.Combine(SapiensPlugin.SaveRoot(server), "sapiens", "mods")],

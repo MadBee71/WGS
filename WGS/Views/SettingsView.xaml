@@ -33,6 +33,11 @@
                               Content="Start WGS automatically with Windows" Margin="0,14,0,0"/>
                     <TextBlock Text="Adds WGS to Windows startup (current user only, no UAC prompt)."
                                FontSize="11" Foreground="{StaticResource TextMutedBrush}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                    <TextBlock Text="Window at startup" Style="{StaticResource FieldLabel}" Margin="0,14,0,6"/>
+                    <ComboBox Style="{StaticResource DarkComboBox}" Width="220" HorizontalAlignment="Left"
+                              ItemsSource="{Binding WindowStartModes}" SelectedItem="{Binding WindowAtStartup}"/>
+                    <TextBlock Text="How WGS opens when it starts. Minimized to tray: no window, double-click the tray icon to open it."
+                               FontSize="11" Foreground="{StaticResource TextMutedBrush}" TextWrapping="Wrap" Margin="0,4,0,0"/>
                     <CheckBox IsChecked="{Binding OptimizeRamBeforeStart}" Style="{StaticResource DarkCheckBox}"
                               Content="Optimize system RAM before starting a server" Margin="0,14,0,0"/>
                     <TextBlock Text="Flushes unused memory from background processes before each server launch to free up physical RAM. May cause a brief pause."

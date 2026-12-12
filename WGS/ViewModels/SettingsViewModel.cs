@@ -93,6 +93,9 @@ public partial class SettingsViewModel : BaseViewModel
     public bool ThemeRestartRequired => Theme != _activeTheme;
     partial void OnThemeChanged(string value) => OnPropertyChanged(nameof(ThemeRestartRequired));
 
+    [ObservableProperty] private string _windowAtStartup = ConfigService.StartNormal;
+    public IReadOnlyList<string> WindowStartModes => ConfigService.StartWindowModes;
+
     public string SlaveConnectionUrl => BuildSlaveUrl();
 
     // ── Crash Prediction ──────────────────────────────────────────────────────
@@ -248,6 +251,7 @@ public partial class SettingsViewModel : BaseViewModel
         _activeTheme              = ThemeService.Normalize(_config.Theme);
         Theme                     = _activeTheme;
         StartWithWindows         = GetStartWithWindows();
+        WindowAtStartup           = _config.WindowAtStartup;
     }
 
     [RelayCommand]
@@ -303,6 +307,7 @@ public partial class SettingsViewModel : BaseViewModel
         _config.SlaveName              = SlaveName;
         var themeChanged               = ThemeService.Normalize(_config.Theme) != ThemeService.Normalize(Theme);
         _config.Theme                  = ThemeService.Normalize(Theme);
+        _config.WindowAtStartup        = WindowAtStartup;
         ServiceModeRestartRequired     = _config.ServiceModeEnabled != ServiceModeEnabled
                                        || _config.ServiceModeUrl != ServiceModeUrl
                                        || _config.ServiceModeToken != ServiceModeToken;
