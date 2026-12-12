@@ -105,6 +105,12 @@ public interface IGamePlugin
     /// <summary>Set when the game's dedicated server no longer works (support ended, server files or backend
     /// gone). WGS then refuses to install or start it and shows this text instead.</summary>
     string? SupportEndedNote => null;
+
+    /// <summary>Files in the game's download that belong to the server owner once they exist (paths from the server folder): an update keeps them.</summary>
+    IReadOnlyList<string> OwnerFiles => [];
+
+    /// <summary>Called once after a downloaded game has been installed into a folder that did not have it yet.</summary>
+    Task OnNewInstallAsync(Models.GameServer server) => Task.CompletedTask;
     Dictionary<string, string> GetProcessEnvironmentVariables(GameServer server);
 
     // Player management via RCON (optional — return null if not supported)

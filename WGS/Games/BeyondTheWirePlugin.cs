@@ -9,7 +9,7 @@ public class BeyondTheWirePlugin : GamePluginBase, IA2SQueryPlugin
     public override string Description     => "WWI-era multiplayer FPS";
     public override string Category        => "FPS";
     public override int    SteamAppId      => 1064780;
-    public override int    GameStoreAppId  => 528480;
+    public override int    GameStoreAppId  => 1058650;
     public override string Executable      => @"WireGame\Binaries\Win64\WireGameServer.exe";
     public override int    DefaultPort      => 7887;
     public override int    DefaultQueryPort => 27165;

@@ -13,6 +13,7 @@ public class TModLoaderPlugin : GamePluginBase, IConsoleLogPlugin
     public override int    SteamAppId      => 0; // free, open source — downloaded directly from GitHub releases
     // start-tModLoaderServer.bat only does `start "" busybox64.exe bash ...` — it opens its own window and exits, so
     // WGS would lose track of the real server and the console. Run the same busybox bash + script directly instead.
+    public override IReadOnlyList<string> OwnerFiles => [@"serverconfig.txt"];
     public override string Executable      => @"LaunchUtils\busybox64.exe";
     public override string? GetWorkingDirectory(GameServer server) => server.InstallPath;
     public override int    DefaultPort     => 7777;

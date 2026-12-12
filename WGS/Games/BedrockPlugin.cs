@@ -112,8 +112,18 @@ public class BedrockPlugin : GamePluginBase
         log("[Bedrock] Extracting...");
         try
         {
-            System.IO.Compression.ZipFile.ExtractToDirectory(zipPath, server.InstallPath, overwriteFiles: true);
+            // A server folder without server.properties is a new install: WGS's settings are written into the
+            // shipped file from then on. An existing server keeps managing its file the way it did before.
+            var newInstall = !File.Exists(Path.Combine(server.InstallPath, "server.properties"));
+            ExtractKeepingOwnerFiles(zipPath, server.InstallPath, log);
             File.Delete(zipPath);
+            if (newInstall)
+            {
+                File.WriteAllText(Path.Combine(server.InstallPath, ManagedMarker), "WGS writes its server settings (name, port, player limit, game mode) into server.properties at start.");
+                // Mojang ships an enabled, empty allow list: nobody could join. Turned off once, here only.
+                SetProperties(Path.Combine(server.InstallPath, "server.properties"), new() { ["allow-list"] = "false" });
+                SetProperties(Path.Combine(server.InstallPath, "server.properties"), WgsProperties(server));
+            }
         }
         catch (Exception ex)
         {
@@ -126,10 +136,61 @@ public class BedrockPlugin : GamePluginBase
         return true;
     }
 
+    // Kept in the server folder, not in WGS's server list: it must survive however the server list is saved.
+    private const string ManagedMarker = "wgs-settings.txt";
+
+    // The download contains default versions of these; an update must not replace the owner's own.
+    private static readonly string[] KeptFiles = ["server.properties", "allowlist.json", "permissions.json"];
+
+    private static void ExtractKeepingOwnerFiles(string zipPath, string dir, Action<string> log)
+    {
+        using var zip = System.IO.Compression.ZipFile.OpenRead(zipPath);
+        var root = Path.GetFullPath(dir) + Path.DirectorySeparatorChar;
+        foreach (var entry in zip.Entries)
+        {
+            var target = Path.GetFullPath(Path.Combine(root, entry.FullName));
+            if (!target.StartsWith(root, StringComparison.OrdinalIgnoreCase)) continue;   // never outside the server folder
+            if (entry.Name.Length == 0) { Directory.CreateDirectory(target); continue; }
+            if (KeptFiles.Contains(entry.FullName, StringComparer.OrdinalIgnoreCase) && File.Exists(target))
+            {
+                log($"[Bedrock] Kept your {entry.FullName}.");
+                continue;
+            }
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            System.IO.Compression.ZipFileExtensions.ExtractToFile(entry, target, overwrite: true);
+        }
+    }
+
+    private Dictionary<string, string> WgsProperties(GameServer s) => new()
+    {
+        ["server-name"]   = s.ServerName,
+        ["gamemode"]      = S(s, "gamemode", "survival"),
+        ["difficulty"]    = S(s, "difficulty", "easy"),
+        ["online-mode"]   = S(s, "onlineMode", "true"),
+        ["max-players"]   = s.MaxPlayers.ToString(),
+        ["server-port"]   = s.ServerPort.ToString(),
+        ["server-portv6"] = (s.ServerPort + 1).ToString(),
+    };
+
+    // Changes only the given "key=value" lines; comments and every other setting stay as they are.
+    private static void SetProperties(string path, Dictionary<string, string> values)
+    {
+        if (!File.Exists(path)) return;
+        var lines = File.ReadAllLines(path).ToList();
+        foreach (var (key, raw) in values)
+        {
+            var line = $"{key}={raw.Replace("\r", "").Replace("\n", "")}";
+            var i = lines.FindIndex(l => l.StartsWith(key + "=", StringComparison.Ordinal));
+            if (i >= 0) lines[i] = line; else lines.Add(line);
+        }
+        File.WriteAllLines(path, lines);
+    }
+
     public override Task PreStartAsync(GameServer s)
     {
         var propsPath = Path.Combine(s.InstallPath, "server.properties");
-        WriteConfigIfMissing(propsPath, BuildServerProperties(s));
+        if (!File.Exists(propsPath)) { WriteConfigIfMissing(propsPath, BuildServerProperties(s)); return Task.CompletedTask; }
+        if (File.Exists(Path.Combine(s.InstallPath, ManagedMarker))) SetProperties(propsPath, WgsProperties(s));
         return Task.CompletedTask;
     }
 

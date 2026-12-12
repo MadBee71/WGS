@@ -386,9 +386,11 @@ public class LocalServerBackend : IServerBackend
             await File.WriteAllBytesAsync(zipPath, bytes);
 
             log?.Report("[WGS] Extracting...");
-            ExtractGameZip(zipPath, server.InstallPath, plugin.Executable);
+            var newInstall = !File.Exists(Path.Combine(server.InstallPath, plugin.Executable));
+            ExtractGameZip(zipPath, server.InstallPath, plugin.Executable, plugin.OwnerFiles);
             File.Delete(zipPath);
             await plugin.PostInstallAsync(server, msg => log?.Report(msg));
+            if (newInstall) await plugin.OnNewInstallAsync(server);
 
             server.GameSpecificSettings["installedBuild"] = build;
             server.Status = ServerStatus.Stopped;
@@ -409,7 +411,7 @@ public class LocalServerBackend : IServerBackend
     /// folder, treat a single top-level folder as the content root, and copy that into the install.
     /// Zips that use a compression method .NET can't read (UT2004's LZMA) fall back to SharpCompress.
     /// </summary>
-    public static void ExtractGameZip(string zipPath, string installPath, string executable)
+    public static void ExtractGameZip(string zipPath, string installPath, string executable, IReadOnlyList<string>? ownerFiles = null)
     {
         var scratch = Path.Combine(installPath, "_wgs_extract");
         if (Directory.Exists(scratch)) Directory.Delete(scratch, true);
@@ -447,6 +449,14 @@ public class LocalServerBackend : IServerBackend
             if (!string.IsNullOrEmpty(execDir) && !File.Exists(Path.Combine(root, executable))
                 && File.Exists(Path.Combine(root, Path.GetFileName(executable))))
                 dstRoot = Path.Combine(installPath, execDir);
+
+            // The owner's own files are left as they are: the download only carries default versions of them.
+            foreach (var rel in ownerFiles ?? [])
+                if (File.Exists(Path.Combine(installPath, rel)))
+                {
+                    var shipped = Path.Combine(root, Path.GetRelativePath(dstRoot, Path.Combine(installPath, rel)));
+                    if (File.Exists(shipped)) File.Delete(shipped);
+                }
             CopyDirectory(root, dstRoot);
         }
         finally

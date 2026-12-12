@@ -10,6 +10,7 @@ public class XonoticPlugin : GamePluginBase
     public override string Description     => "Free, open-source fast-paced arena shooter";
     public override string Category        => "FPS";
     public override int    SteamAppId      => 0; // free, open source — not on Steam, downloaded directly from xonotic.org
+    public override IReadOnlyList<string> OwnerFiles => [@"server\server.cfg"];
     public override string Executable      => "xonotic-dedicated.exe";
     public override int    DefaultPort     => 26000;
     public override int    DefaultQueryPort => 26000;

@@ -1,3 +1,4 @@
+using System.IO;
 using WGS.Models;
 
 namespace WGS.Games;
@@ -9,6 +10,7 @@ public class UT2004Plugin : GamePluginBase
     public override string Description     => "Classic arena FPS — legally free since Epic Games authorized Internet Archive distribution";
     public override string Category        => "FPS";
     public override int    SteamAppId      => 0;
+    public override IReadOnlyList<string> OwnerFiles => [@"System\UT2004.ini"];
     public override string Executable      => @"System\UCC.exe";
     public override string? GetWorkingDirectory(GameServer server) => server.InstallPath;
     public override int    DefaultPort     => 7777;

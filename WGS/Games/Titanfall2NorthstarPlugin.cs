@@ -23,6 +23,8 @@ public class Titanfall2NorthstarPlugin : GamePluginBase
     // The game itself (Northstar is applied on top of it), so SteamCMD needs a login that owns Titanfall 2.
     public override int    SteamAppId       => 1237970;
     public override bool   RequiresSteamLogin => true;
+    private static readonly string[] KeptFiles = [@"R2Northstar\mods\Northstar.CustomServers\mod\cfg\autoexec_ns_server.cfg"];
+    public override IReadOnlyList<string> OwnerFiles => KeptFiles;
     public override string Executable       => "NorthstarLauncher.exe";
     public override int    DefaultPort      => 37015;
     public override int    DefaultQueryPort => 37015;
@@ -86,7 +88,7 @@ public class Titanfall2NorthstarPlugin : GamePluginBase
             await File.WriteAllBytesAsync(zipPath, bytes);
 
             log("[WGS] Applying Northstar...");
-            ZipFile.ExtractToDirectory(zipPath, server.InstallPath, overwriteFiles: true);
+            Services.LocalServerBackend.ExtractGameZip(zipPath, server.InstallPath, "NorthstarLauncher.exe", KeptFiles);
             log($"[WGS] Northstar {tag} applied.");
         }
         finally
