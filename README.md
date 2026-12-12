@@ -7,7 +7,7 @@
   ![.NET](https://img.shields.io/badge/.NET-10.0-512BD4?logo=dotnet)
   ![Platform](https://img.shields.io/badge/platform-Windows-0078D4?logo=windows)
   ![License](https://img.shields.io/badge/license-MIT-green)
-  ![Games](https://img.shields.io/badge/supported_games-143+-orange)
+  ![Games](https://img.shields.io/badge/supported_games-144+-orange)
   ![Build](https://img.shields.io/badge/build-passing-brightgreen)
 
   <a href="https://wgsserver.com"><img src="assets/www.png" width="120"/></a>
@@ -64,7 +64,7 @@ Built with the help of AI coding tools, with every feature driven, tested and de
 ### Server management
 | Feature | Description |
 |---|---|
-| 🎮 **143+ supported games** | Ready-made plugins for the most popular game servers |
+| 🎮 **144+ supported games** | Ready-made plugins for the most popular game servers |
 | ⬇️ **SteamCMD integration** | Install and update servers with one click — SteamCMD downloaded automatically |
 | 🔄 **Auto restart** | Automatic restart after crash, with configurable delay and crash loop detection |
 | 🔁 **Auto-update** | Periodic SteamCMD updates on a configurable interval while the server runs |
@@ -129,7 +129,7 @@ Built with the help of AI coding tools, with every feature driven, tested and de
 
 ## 🎮 Supported Games
 
-143+ games supported out of the box — including Valheim, Rust, CS2, ARK, DayZ, Palworld, Minecraft, and many more.
+144+ games supported out of the box — including Valheim, Rust, CS2, ARK, DayZ, Palworld, Minecraft, and many more.
 
 👉 **[Full game list with search →](https://wgsserver.com/docs/games.html)**
 
