@@ -1,3 +1,4 @@
+using System.IO;
 using WGS.Models;
 
 namespace WGS.Games;
@@ -15,6 +16,16 @@ public class AvorionPlugin : GamePluginBase
     public override int    DefaultPort     => 27000;
     public override int    DefaultQueryPort => 27000;
     public override int    DefaultMaxPlayers => 10;
+
+    // The join password is [Administration] password in the galaxy's server.ini. A galaxy that has no server.ini yet is
+    // new and gets one with the password; an existing galaxy made without WGS's marker is not changed.
+    public override Task PreStartAsync(GameServer s)
+    {
+        var ini = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+            "Avorion", "galaxies", S(s, "galaxyName", "avorion_galaxy"), "server.ini");
+        WriteManagedConfig(ini, "", t => ConfigText.Ini(t, "Administration", ("password", s.ServerPassword ?? "")));
+        return Task.CompletedTask;
+    }
 
     public override string BuildStartArguments(GameServer s)
     {

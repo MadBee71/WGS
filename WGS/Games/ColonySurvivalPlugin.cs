@@ -19,7 +19,8 @@ public class ColonySurvivalPlugin : GamePluginBase
     {
         var world = S(s, "worldName", "world");
         var name  = string.IsNullOrWhiteSpace(s.ServerName) ? "WGS Colony Survival Server" : s.ServerName;
-        return $"-batchmode -nographics +server.world \"{world}\" +server.networktype SteamOnline +server.name \"{name}\" +server.port {s.ServerPort}";
+        var password = string.IsNullOrEmpty(s.ServerPassword) ? "" : $" +server.password \"{s.ServerPassword.Replace("\"", "")}\"";
+        return $"-batchmode -nographics +server.world \"{world}\" +server.networktype SteamOnline +server.name \"{name}\" +server.gameport {s.ServerPort} +server.maxplayers {s.MaxPlayers}{password}";
     }
 
     public override Dictionary<string, string> GetDefaultSettings() => new()

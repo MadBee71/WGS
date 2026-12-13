@@ -45,24 +45,15 @@ public class TeeworldsPlugin : GamePluginBase
 
     public override Task PreStartAsync(GameServer s)
     {
-        WriteConfigIfMissing(Path.Combine(s.InstallPath, "autoexec.cfg"), BuildConfig(s));
+        WriteManagedConfig(Path.Combine(s.InstallPath, "autoexec.cfg"), "sv_register 1", text =>
+        {
+            text = ConfigText.Line(text, "sv_name", "sv_name " + ConfigText.Quoted(string.IsNullOrWhiteSpace(s.ServerName) ? "WGS Teeworlds Server" : s.ServerName));
+            text = ConfigText.Line(text, "sv_port", "sv_port " + s.ServerPort);
+            text = ConfigText.Line(text, "sv_max_clients", "sv_max_clients " + s.MaxPlayers);
+            text = ConfigText.Line(text, "password", "password " + ConfigText.Quoted(s.ServerPassword));
+            return ConfigText.Line(text, "sv_rcon_password", "sv_rcon_password " + ConfigText.Quoted(S(s, "rconPassword", "")));
+        });
         return Task.CompletedTask;
-    }
-
-    private string BuildConfig(GameServer s)
-    {
-        var name = string.IsNullOrWhiteSpace(s.ServerName) ? "WGS Teeworlds Server" : s.ServerName;
-        var pass = s.ServerPassword ?? "";
-        var rcon = S(s, "rconPassword", "");
-        return
-            $"""
-            sv_name {name}
-            sv_port {s.ServerPort}
-            sv_max_clients {s.MaxPlayers}
-            password {pass}
-            sv_rcon_password {rcon}
-            sv_register 1
-            """;
     }
 
     public override string BuildStartArguments(GameServer s) => "-f autoexec.cfg";

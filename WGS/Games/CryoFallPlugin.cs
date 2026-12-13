@@ -1,3 +1,4 @@
+using System.Xml.Linq;
 using System.IO;
 using WGS.Models;
 
@@ -21,6 +22,26 @@ public class CryoFallPlugin : GamePluginBase
     // no version-agnostic "latest" endpoint published.
     public override Task<(string Build, string Url)?> GetManualDownloadInfoAsync(GameServer server)
         => Task.FromResult<(string, string)?>(("1.33.1.15", "https://atomictorch.com/Files/CryoFall_Server_v1.33.1.15.zip"));
+
+    // The server completes the file with its own defaults on first start; an existing SettingsServer.xml is left alone.
+    public override Task PreStartAsync(GameServer s)
+    {
+        WriteManagedConfig(Path.Combine(s.InstallPath, "Data", "SettingsServer.xml"), "<settings version=\"20\"><network /><server /></settings>",
+            text => ConfigText.Xml(text, root =>
+            {
+                static XElement Child(XElement parent, string name)
+                {
+                    var child = parent.Element(name);
+                    if (child == null) parent.Add(child = new XElement(name));
+                    return child;
+                }
+                Child(root, "network").SetElementValue("port", s.ServerPort);
+                var server = Child(root, "server");
+                if (!string.IsNullOrWhiteSpace(s.ServerName)) server.SetElementValue("name", s.ServerName);
+                server.SetElementValue("players_max_count", s.MaxPlayers);
+            }));
+        return Task.CompletedTask;
+    }
 
     public override string BuildStartArguments(GameServer s) => "CryoFall_Server.dll loadOrNew";
 

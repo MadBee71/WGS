@@ -1,3 +1,4 @@
+using System.IO;
 using WGS.Models;
 
 namespace WGS.Games;
@@ -14,6 +15,24 @@ public class GroundBranchPlugin : GamePluginBase, IA2SQueryPlugin
     public override int    DefaultPort      => 7777;
     public override int    DefaultQueryPort => 27015;
     public override int    DefaultMaxPlayers => 10;
+
+    // The server writes ServerConfig\\Server.ini itself on its first start.
+    private static string ConfigPath(GameServer s) => Path.Combine(s.InstallPath, "GroundBranch", "ServerConfig", "Server.ini");
+
+    private static string Apply(string text, GameServer s) => ConfigText.Ini(text, "/Script/RBZooKeeper.ZKServer",
+        ("ServerName", s.ServerName), ("ServerPassword", s.ServerPassword ?? ""), ("MaxPlayers", s.MaxPlayers.ToString()));
+
+    public override Task OnNewInstallAsync(GameServer s)
+    {
+        if (!File.Exists(ConfigPath(s))) WriteManagedConfig(ConfigPath(s), "", t => Apply(t, s));
+        return Task.CompletedTask;
+    }
+
+    public override Task PreStartAsync(GameServer s)
+    {
+        if (File.Exists(ConfigPath(s))) WriteManagedConfig(ConfigPath(s), "", t => Apply(t, s));
+        return Task.CompletedTask;
+    }
 
     public override string BuildStartArguments(GameServer s)
         => $"-log -port={s.ServerPort} -queryport={s.QueryPort}";

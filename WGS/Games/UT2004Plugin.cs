@@ -24,6 +24,27 @@ public class UT2004Plugin : GamePluginBase
     public override Task<(string Build, string Url)?> GetManualDownloadInfoAsync(GameServer server)
         => Task.FromResult<(string, string)?>(("3369.3", "https://archive.org/download/ut2004-server/dedicatedserver3369.3-bonuspack.zip"));
 
+    // The download ships its own System\UT2004.ini. On a new installation WGS takes it over and keeps name, password
+    // and player limit in it; an existing installation's file is not changed.
+    private static string IniPath(GameServer s) => Path.Combine(s.InstallPath, "System", "UT2004.ini");
+
+    public override Task OnNewInstallAsync(GameServer s)
+    {
+        if (File.Exists(IniPath(s))) MarkManaged(IniPath(s));
+        return Task.CompletedTask;
+    }
+
+    public override Task PreStartAsync(GameServer s)
+    {
+        if (File.Exists(IniPath(s)))
+            WriteManagedConfig(IniPath(s), "", t => ConfigText.Ini(
+                ConfigText.Ini(
+                    ConfigText.Ini(t, "Engine.GameReplicationInfo", ("ServerName", s.ServerName)),
+                    "Engine.AccessControl", ("GamePassword", s.ServerPassword ?? "")),
+                "Engine.GameInfo", ("MaxPlayers", s.MaxPlayers.ToString())));
+        return Task.CompletedTask;
+    }
+
     public override string BuildStartArguments(GameServer s)
     {
         var map = S(s, "map", "CTF-Face3");

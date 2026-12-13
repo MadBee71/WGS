@@ -18,6 +18,15 @@ public class TABGPlugin : GamePluginBase, IA2SQueryPlugin
 
     public string A2SHost => "127.0.0.1";
     public int GetA2SPort(Models.GameServer server) => server.QueryPort > 0 ? server.QueryPort : DefaultQueryPort;
+    // A new installation's password is kept the same as WGS's, also when it is cleared there. In an existing
+    // server's file a password is only set, never removed.
+    public override Task OnNewInstallAsync(GameServer s)
+    {
+        var configPath = Path.Combine(s.InstallPath, "game_settings.txt");
+        if (File.Exists(configPath)) MarkManaged(configPath);
+        return Task.CompletedTask;
+    }
+
     public override Task PreStartAsync(GameServer s)
     {
         var configPath = Path.Combine(s.InstallPath, "game_settings.txt");
@@ -29,6 +38,8 @@ public class TABGPlugin : GamePluginBase, IA2SQueryPlugin
             if (lines[i].Contains("ServerName=")) lines[i] = $"ServerName={s.ServerName}";
             else if (lines[i].Contains("Port=")) lines[i] = $"Port={s.ServerPort}";
             else if (lines[i].Contains("MaxPlayers=")) lines[i] = $"MaxPlayers={s.MaxPlayers}";
+            else if (lines[i].StartsWith("Password=") && (!string.IsNullOrEmpty(s.ServerPassword) || File.Exists(configPath + ".wgs-managed")))
+                lines[i] = $"Password={IniEdit.Clean(s.ServerPassword)}";
         }
         File.WriteAllLines(configPath, lines);
         return Task.CompletedTask;

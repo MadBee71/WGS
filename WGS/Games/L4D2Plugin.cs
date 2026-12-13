@@ -47,7 +47,12 @@ public class L4D2Plugin : GamePluginBase, IA2SQueryPlugin
     public override Task PreStartAsync(GameServer s)
     {
         var cfg = Path.Combine(s.InstallPath, "left4dead2", "cfg", "server.cfg");
-        WriteConfigIfMissing(cfg, SourceCfg(s));
+        WriteManagedConfig(cfg, SourceCfg(s), text =>
+        {
+            text = ConfigText.Line(text, "hostname", "hostname " + ConfigText.Quoted(s.ServerName));
+            text = ConfigText.Line(text, "sv_password", "sv_password " + ConfigText.Quoted(s.ServerPassword));
+            return ConfigText.Line(text, "rcon_password", "rcon_password " + ConfigText.Quoted(s.RconPassword));
+        });
         return Task.CompletedTask;
     }
 
@@ -97,7 +102,7 @@ public class L4D2Plugin : GamePluginBase, IA2SQueryPlugin
 
     // sv_allow_lobby_connect_only 0: L4D2 dedicated servers otherwise only accept players coming
     // through a matchmaking lobby, not direct connects/the server browser. sv_lan 0 = internet server.
-    // Only written for new servers (WriteConfigIfMissing) — an existing server.cfg is never touched.
+    // A server.cfg that WGS did not create is never changed (WriteManagedConfig).
     private static string SourceCfg(GameServer s) =>
         $"""
         hostname "{s.ServerName}"

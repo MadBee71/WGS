@@ -20,24 +20,15 @@ public class VintageStoryPlugin : GamePluginBase
 
     public override Task PreStartAsync(GameServer s)
     {
-        WriteConfigIfMissing(Path.Combine(s.InstallPath, "serverconfig.json"), BuildConfig(s));
-        return Task.CompletedTask;
-    }
-
-    private string BuildConfig(GameServer s)
-    {
-        var name = string.IsNullOrWhiteSpace(s.ServerName) ? "WGS Vintage Story Server" : s.ServerName;
-        var pass = s.ServerPassword ?? "";
-        return
-            $$"""
+        WriteManagedConfig(Path.Combine(s.InstallPath, "serverconfig.json"), """{ "AdvertiseServer": true }""",
+            text => ConfigText.Json(text, json =>
             {
-              "ServerName": "{{name}}",
-              "Port": {{s.ServerPort}},
-              "MaxClients": {{s.MaxPlayers}},
-              "Password": "{{pass}}",
-              "AdvertiseServer": true
-            }
-            """;
+                json["ServerName"] = string.IsNullOrWhiteSpace(s.ServerName) ? "WGS Vintage Story Server" : s.ServerName;
+                json["Port"]       = s.ServerPort;
+                json["MaxClients"] = s.MaxPlayers;
+                json["Password"]   = s.ServerPassword ?? "";
+            }));
+        return Task.CompletedTask;
     }
 
     public override string BuildStartArguments(GameServer s) => "--dataPath \".\"";

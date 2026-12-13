@@ -18,7 +18,12 @@ public class PixArkPlugin : GamePluginBase, IA2SQueryPlugin
     public string A2SHost => "127.0.0.1";
     public int GetA2SPort(Models.GameServer server) => server.QueryPort > 0 ? server.QueryPort : DefaultQueryPort;
     public override string BuildStartArguments(GameServer s)
-        => $"CubeWorld_Light?listen?SessionName=\"{s.ServerName}\"?MultiHome={s.ServerIp}?Port={s.ServerPort}?QueryPort={s.QueryPort}?MaxPlayers={s.MaxPlayers}";
+        => $"CubeWorld_Light?listen?SessionName=\"{s.ServerName}\"?MultiHome={s.ServerIp}?Port={s.ServerPort}?QueryPort={s.QueryPort}?MaxPlayers={s.MaxPlayers}" + PasswordOption(s);
+
+    // A URL option: it cannot hold spaces, "?" or quotation marks.
+    private static string PasswordOption(GameServer s) =>
+        string.IsNullOrEmpty(s.ServerPassword) || s.ServerPassword.Any(c => char.IsWhiteSpace(c) || c is '?' or '"')
+            ? "" : $"?ServerPassword={s.ServerPassword}";
 
     public override Dictionary<string, string> GetDefaultSettings() => new();
     public override List<ConfigField> GetConfigFields() => BaseFields();

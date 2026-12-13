@@ -28,24 +28,17 @@ public class BannerlordPlugin : GamePluginBase
 
     public override Task PreStartAsync(GameServer s)
     {
-        var configPath = Path.Combine(s.InstallPath, "Modules", "Native", "wgs_config.txt");
-        WriteConfigIfMissing(configPath, BuildConfig(s));
-        return Task.CompletedTask;
-    }
-
-    private string BuildConfig(GameServer s)
-    {
         var name = string.IsNullOrWhiteSpace(s.ServerName) ? "WGS Bannerlord Server" : s.ServerName;
-        var pass = s.ServerPassword ?? "";
-        var admin = S(s, "adminPassword", "");
-        return
-            $"""
-            set_server_name {name}
-            set_password {pass}
-            set_admin_password {admin}
-            set_max_num_players {s.MaxPlayers}
-            set_welcome_message Welcome to {name}
-            """;
+        WriteManagedConfig(Path.Combine(s.InstallPath, "Modules", "Native", "wgs_config.txt"),
+            $"set_welcome_message Welcome to {IniEdit.Clean(name)}",
+            text =>
+            {
+                text = ConfigText.Line(text, "set_server_name", "set_server_name " + IniEdit.Clean(name));
+                text = ConfigText.Line(text, "set_password", "set_password " + IniEdit.Clean(s.ServerPassword));
+                text = ConfigText.Line(text, "set_admin_password", "set_admin_password " + IniEdit.Clean(S(s, "adminPassword", "")));
+                return ConfigText.Line(text, "set_max_num_players", "set_max_num_players " + s.MaxPlayers);
+            });
+        return Task.CompletedTask;
     }
 
     public override string BuildStartArguments(GameServer s)

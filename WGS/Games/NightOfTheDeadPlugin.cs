@@ -1,3 +1,4 @@
+using System.IO;
 using WGS.Models;
 
 namespace WGS.Games;
@@ -17,6 +18,32 @@ public class NightOfTheDeadPlugin : GamePluginBase, IA2SQueryPlugin
 
     public string A2SHost => "127.0.0.1";
     public int GetA2SPort(Models.GameServer server) => server.QueryPort > 0 ? server.QueryPort : DefaultQueryPort;
+    // StartServer.bat copies the shipped ServerSettings.ini to LF\Saved\Config, where the server reads it. A new
+    // installation gets that file from WGS, without the template's placeholder texts and admin password.
+    private static string SettingsPath(GameServer s) => Path.Combine(s.InstallPath, "LF", "Saved", "Config", "ServerSettings.ini");
+
+    public override Task OnNewInstallAsync(GameServer s)
+    {
+        var template = Path.Combine(s.InstallPath, "ServerSettings.ini");
+        if (File.Exists(template) && !File.Exists(SettingsPath(s)))
+        {
+            var text = ConfigText.Ini(File.ReadAllText(template), "SystemSettings",
+                ("IngameAdminPassword", ""), ("DefaultMessageOfTheDay", ""), ("SaveName", "WGS"));
+            Directory.CreateDirectory(Path.GetDirectoryName(SettingsPath(s))!);
+            File.WriteAllText(SettingsPath(s), text);
+            MarkManaged(SettingsPath(s));
+        }
+        return Task.CompletedTask;
+    }
+
+    public override Task PreStartAsync(GameServer s)
+    {
+        if (File.Exists(SettingsPath(s)))
+            WriteManagedConfig(SettingsPath(s), "", t => ConfigText.Ini(t, "ServerSettings",
+                ("ServerName", s.ServerName), ("Password", s.ServerPassword ?? ""), ("MaxPlayers", s.MaxPlayers.ToString())));
+        return Task.CompletedTask;
+    }
+
     public override string BuildStartArguments(GameServer s)
         => $"?listen -log -CRASHREPORTS -port={s.ServerPort} -name=\"{s.ServerName}\"";
 

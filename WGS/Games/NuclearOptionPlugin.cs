@@ -61,8 +61,17 @@ public class NuclearOptionPlugin : GamePluginBase, IA2SQueryPlugin
             },
         };
 
-        WriteConfigIfMissing(configPath,
-            JsonSerializer.Serialize(config, new JsonSerializerOptions { WriteIndented = true }));
+        WriteManagedConfig(configPath,
+            JsonSerializer.Serialize(config, new JsonSerializerOptions { WriteIndented = true }),
+            text => ConfigText.Json(text, json =>
+            {
+                json["ServerName"]       = config.ServerName;
+                json["Password"]         = config.Password;
+                json["MaxPlayers"]       = config.MaxPlayers;
+                json["Port"]             = JsonSerializer.SerializeToNode(config.Port);
+                json["QueryPort"]        = JsonSerializer.SerializeToNode(config.QueryPort);
+                json["MissionDirectory"] = config.MissionDirectory;
+            }));
 
         return Task.CompletedTask;
     }

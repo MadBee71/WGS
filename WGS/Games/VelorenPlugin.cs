@@ -1,3 +1,5 @@
+using System.Text.RegularExpressions;
+using System.IO;
 using System.Net.Http;
 using System.Text.Json;
 using WGS.Models;
@@ -45,6 +47,66 @@ public class VelorenPlugin : GamePluginBase
         }
         catch { return null; }
     }
+
+    // The server fills in everything else with its own defaults; an existing settings.ron is left alone.
+    public override Task PreStartAsync(GameServer s)
+    {
+        var name = string.IsNullOrWhiteSpace(s.ServerName) ? "WGS Veloren Server" : s.ServerName;
+        var quoted = IniEdit.Clean(name).Replace("\\", "\\\\").Replace("\"", "\\\"");
+        WriteManagedConfig(Path.Combine(s.InstallPath, "userdata", "server", "server_config", "settings.ron"),
+            DefaultSettings,
+            text =>
+            {
+                text = Regex.Replace(text, @"(?m)^(\s*server_name:\s*)""(?:[^""\\]|\\.)*""", m => m.Groups[1].Value + "\"" + quoted + "\"");
+                text = Regex.Replace(text, @"(?m)^(\s*max_players:\s*)\d+", m => m.Groups[1].Value + s.MaxPlayers);
+                return Regex.Replace(text, @"gameserver_protocols:\s*\[[\s\S]*?\]\s*,\s*(?=\r?\n\s*\w+:)",
+                    block => Regex.Replace(block.Value, @"(address:\s*""[^""]*:)\d+("")", m => m.Groups[1].Value + s.ServerPort + m.Groups[2].Value));
+            });
+        return Task.CompletedTask;
+    }
+
+    // settings.ron as veloren-server-cli 0.18.0 writes it on a first start. The whole file is written, so every setting
+    // (the login server among them) stays visible to the owner.
+    private const string DefaultSettings =
+        """
+        (
+            gameserver_protocols: [
+                Tcp(
+                    address: "[::]:14004",
+                ),
+                Tcp(
+                    address: "0.0.0.0:14004",
+                ),
+            ],
+            auth_server_address: Some("https://auth.veloren.net"),
+            query_address: Some("0.0.0.0:14006"),
+            max_players: 100,
+            world_seed: 130626853,
+            server_name: "Veloren Server",
+            day_length: 30.0,
+            map_file: None,
+            max_view_distance: Some(65),
+            max_player_group_size: 6,
+            client_timeout: (
+                secs: 40,
+                nanos: 0,
+            ),
+            max_player_for_kill_broadcast: None,
+            calendar_mode: Auto,
+            gameplay: (
+                battle_mode: Global(PvP),
+                explosion_burn_marks: true,
+            ),
+            moderation: (
+                banned_words_files: [],
+                automod: false,
+                admins_exempt: true,
+            ),
+            world: (
+                start_time: 32400.0,
+            ),
+        )
+        """;
 
     public override string BuildStartArguments(GameServer s) => string.Empty;
 

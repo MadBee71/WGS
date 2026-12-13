@@ -1,3 +1,4 @@
+using System.IO;
 using WGS.Models;
 
 namespace WGS.Games;
@@ -23,6 +24,25 @@ public class NoOneSurvivedPlugin : GamePluginBase, IWorkshopPlugin, IA2SQueryPlu
 
     public string A2SHost => "127.0.0.1";
     public int GetA2SPort(Models.GameServer server) => server.QueryPort > 0 ? server.QueryPort : DefaultQueryPort;
+    // The server reads its name, player limit and password from Game.ini [ServerSetting], not from the command line.
+    private static string ConfigPath(GameServer s) => Path.Combine(s.InstallPath, "WRSH", "Saved", "Config", "WindowsServer", "Game.ini");
+
+    private static string Apply(string text, GameServer s) => ConfigText.Ini(text, "ServerSetting",
+        ("ServerName", s.ServerName), ("MaxPlayers", s.MaxPlayers.ToString()),
+        ("NeedPassword", string.IsNullOrEmpty(s.ServerPassword) ? "False" : "True"), ("Password", s.ServerPassword ?? ""));
+
+    public override Task OnNewInstallAsync(GameServer s)
+    {
+        if (!File.Exists(ConfigPath(s))) WriteManagedConfig(ConfigPath(s), "", t => Apply(t, s));
+        return Task.CompletedTask;
+    }
+
+    public override Task PreStartAsync(GameServer s)
+    {
+        if (File.Exists(ConfigPath(s))) WriteManagedConfig(ConfigPath(s), "", t => Apply(t, s));
+        return Task.CompletedTask;
+    }
+
     public override string BuildStartArguments(GameServer s)
         => $"-Port={s.ServerPort} -QueryPort={s.QueryPort} " +
            $"-MaxPlayers={s.MaxPlayers} -ServerName=\"{s.ServerName}\"";

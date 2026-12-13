@@ -1,4 +1,5 @@
 using System.IO;
+using System.IO.Compression;
 using System.Net.Http;
 using System.Text.Json;
 using WGS.Models;
@@ -40,25 +41,36 @@ public class OpenTTDPlugin : GamePluginBase
         catch { return null; }
     }
 
-    public override Task PreStartAsync(GameServer s)
+    // The official zip has no graphics set, and without one the server does not start (it shows an error box).
+    // OpenGFX is the free set OpenTTD's own documentation points to; it is read straight from its .tar.
+    public override async Task PostInstallAsync(GameServer server, Action<string> log)
     {
-        WriteConfigIfMissing(Path.Combine(s.InstallPath, "openttd.cfg"), BuildConfig(s));
-        return Task.CompletedTask;
+        var baseset = Path.Combine(server.InstallPath, "baseset");
+        if (Directory.Exists(baseset) && Directory.EnumerateFiles(baseset).Select(Path.GetFileName).Any(n =>
+                n!.StartsWith("opengfx", StringComparison.OrdinalIgnoreCase) || n.Equals("trg1r.grf", StringComparison.OrdinalIgnoreCase)))
+            return;
+        log("[OpenTTD] No graphics set installed - downloading OpenGFX...");
+        try
+        {
+            var zip = await _http.GetByteArrayAsync("https://cdn.openttd.org/opengfx-releases/7.1/opengfx-7.1-all.zip");
+            using var archive = new ZipArchive(new MemoryStream(zip));
+            var tar = archive.Entries.First(e => e.Name.EndsWith(".tar", StringComparison.OrdinalIgnoreCase));
+            Directory.CreateDirectory(baseset);
+            tar.ExtractToFile(Path.Combine(baseset, tar.Name), overwrite: true);
+            log("[OpenTTD] OpenGFX installed.");
+        }
+        catch (Exception ex) { log("[OpenTTD] Could not install OpenGFX: " + ex.Message + " - put a graphics set into the baseset folder."); }
     }
 
-    private string BuildConfig(GameServer s)
+    public override Task PreStartAsync(GameServer s)
     {
-        var name = string.IsNullOrWhiteSpace(s.ServerName) ? "WGS OpenTTD Server" : s.ServerName;
-        var pass = s.ServerPassword ?? "";
-        return
-            $"""
-            [network]
-            server_port = {s.ServerPort}
-            server_name = {name}
-            max_clients = {s.MaxPlayers}
-            server_password = {pass}
-            server_advertise = false
-            """;
+        WriteManagedConfig(Path.Combine(s.InstallPath, "openttd.cfg"), "[network]\nserver_advertise = false",
+            text => ConfigText.Ini(text, "network",
+                ("server_port", s.ServerPort.ToString()),
+                ("server_name", string.IsNullOrWhiteSpace(s.ServerName) ? "WGS OpenTTD Server" : s.ServerName),
+                ("max_clients", s.MaxPlayers.ToString()),
+                ("server_password", s.ServerPassword ?? "")));
+        return Task.CompletedTask;
     }
 
     public override string BuildStartArguments(GameServer s) => "-D";

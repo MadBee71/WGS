@@ -266,6 +266,8 @@ public class LocalServerBackend : IServerBackend
 
         try
         {
+            var executable = Path.Combine(server.InstallPath, plugin.Executable);
+            var newInstall = !File.Exists(executable);
             var branch = server.GameSpecificSettings.TryGetValue("steamBranch", out var b) && !string.IsNullOrWhiteSpace(b)
                 ? b : plugin.SteamBranch;
             await _steamCmd.InstallOrUpdateAsync(server.Id, plugin.SteamAppId, server.InstallPath, login, password, branch, branch == plugin.SteamBranch ? plugin.SteamBranchPassword : null, validate);
@@ -274,6 +276,7 @@ public class LocalServerBackend : IServerBackend
                 await plugin.PostUpdateAsync(server, msg => log?.Report(msg));
             else
                 await plugin.PostInstallAsync(server, msg => log?.Report(msg));
+            if (newInstall && File.Exists(executable)) await plugin.OnNewInstallAsync(server);
             server.Status = ServerStatus.Stopped;
             log?.Report("[WGS] " + LocalizationService.Instance.InstallDone);
             await _notifications.NotifyAsync($"✅ {server.DisplayName} {LocalizationService.Instance.InstallDone}", plugin.GameName, "#3FB950");

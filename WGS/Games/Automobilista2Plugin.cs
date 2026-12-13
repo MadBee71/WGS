@@ -11,7 +11,7 @@ public class Automobilista2Plugin : GamePluginBase
     public override int    SteamAppId      => 1338040;
     public override int    GameStoreAppId  => 1066890;
     public override string Executable      => "DedicatedServerCmd.exe";
-    public override int    DefaultPort     => 27016;
+    public override int    DefaultPort     => 27015;
     public override int    DefaultQueryPort => 27016;
     public override int    DefaultMaxPlayers => 26;
 
@@ -19,9 +19,24 @@ public class Automobilista2Plugin : GamePluginBase
 
     public override Dictionary<string, string> GetDefaultSettings() => new();
 
-    // AMS2's event/track rotation, port and admin settings all live in server.cfg next to the
-    // exe — the format is documented in Reiza's own UserGuide.pdf shipped with the server, with
-    // sample files under config_sample\. WGS can't safely write a guessed schema here, so the
-    // user configures it directly (same first-run pattern as FiveM/RedM's txAdmin).
+    // AMS2's settings live in server.cfg next to the exe; a new one starts from the shipped
+    // config_sample\server_game_controlled.cfg. Event and track rotation stay with the owner.
+    public override Task PreStartAsync(GameServer s)
+    {
+        var sample = System.IO.Path.Combine(s.InstallPath, "config_sample", "server_game_controlled.cfg");
+        if (System.IO.File.Exists(sample))
+            WriteManagedConfig(System.IO.Path.Combine(s.InstallPath, "server.cfg"), System.IO.File.ReadAllText(sample), t => Apply(t, s));
+        return Task.CompletedTask;
+    }
+
+    internal static string Apply(string text, GameServer s)
+    {
+        var query = s.QueryPort != s.ServerPort ? s.QueryPort : s.ServerPort + 1;
+        foreach (var (key, value) in new[] { ("name", ConfigText.Quoted(s.ServerName)), ("password", ConfigText.Quoted(s.ServerPassword)),
+                     ("maxPlayerCount", s.MaxPlayers.ToString()), ("hostPort", s.ServerPort.ToString()), ("queryPort", query.ToString()) })
+            text = System.Text.RegularExpressions.Regex.Replace(text, @"(?m)^([ \t]*" + key + @"[ \t]*:[ \t]*)[^\r\n]*", m => m.Groups[1].Value + value);
+        return text;
+    }
+
     public override List<ConfigField> GetConfigFields() => BaseFields();
 }

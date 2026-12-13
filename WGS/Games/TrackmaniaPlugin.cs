@@ -1,3 +1,4 @@
+using System.Xml.Linq;
 using System.IO;
 using WGS.Models;
 
@@ -20,38 +21,36 @@ public class TrackmaniaPlugin : GamePluginBase
 
     public override Task PreStartAsync(GameServer s)
     {
-        WriteConfigIfMissing(Path.Combine(s.InstallPath, "UserData", "Config", "dedicated_cfg.txt"), BuildDedicatedConfig(s));
+        WriteManagedConfig(Path.Combine(s.InstallPath, "UserData", "Config", "dedicated_cfg.txt"), "<dedicated></dedicated>",
+            text => ApplyDedicatedConfig(text, s));
         WriteConfigIfMissing(Path.Combine(s.InstallPath, "UserData", "Maps", "MatchSettings", "tracklist.txt"), "");
         return Task.CompletedTask;
     }
 
-    private string BuildDedicatedConfig(GameServer s)
+    private string ApplyDedicatedConfig(string text, GameServer s) => ConfigText.Xml(text, root =>
     {
-        var login = S(s, "nadeoLogin", "");
-        var pass  = S(s, "nadeoPassword", "");
-        var name  = string.IsNullOrWhiteSpace(s.ServerName) ? "WGS Trackmania Server" : s.ServerName;
-        var srvPass = s.ServerPassword ?? "";
-        return
-            $"""
-            <dedicated>
-              <authorization_levels>
-                <level>
-                  <name>SuperAdmin</name>
-                  <password>{pass}</password>
-                </level>
-              </authorization_levels>
-              <masterserver_account>
-                <login>{login}</login>
-                <password>{pass}</password>
-              </masterserver_account>
-              <server_options>
-                <name>{name}</name>
-                <password>{srvPass}</password>
-                <max_players>{s.MaxPlayers}</max_players>
-              </server_options>
-            </dedicated>
-            """;
-    }
+        static XElement Child(XElement parent, string name)
+        {
+            var child = parent.Element(name);
+            if (child == null) parent.Add(child = new XElement(name));
+            return child;
+        }
+        var pass = S(s, "nadeoPassword", "");
+
+        var levels = Child(root, "authorization_levels");
+        var admin = levels.Elements("level").FirstOrDefault(l => (string?)l.Element("name") == "SuperAdmin");
+        if (admin == null) levels.Add(admin = new XElement("level", new XElement("name", "SuperAdmin")));
+        admin.SetElementValue("password", pass);
+
+        var account = Child(root, "masterserver_account");
+        account.SetElementValue("login", S(s, "nadeoLogin", ""));
+        account.SetElementValue("password", pass);
+
+        var options = Child(root, "server_options");
+        options.SetElementValue("name", string.IsNullOrWhiteSpace(s.ServerName) ? "WGS Trackmania Server" : s.ServerName);
+        options.SetElementValue("password", s.ServerPassword ?? "");
+        options.SetElementValue("max_players", s.MaxPlayers);
+    });
 
     public override string? ValidateBeforeStart(GameServer server)
         => string.IsNullOrWhiteSpace(S(server, "nadeoLogin", ""))

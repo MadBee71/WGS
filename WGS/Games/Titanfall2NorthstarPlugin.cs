@@ -42,10 +42,25 @@ public class Titanfall2NorthstarPlugin : GamePluginBase
         // normal ns_startup_args.txt — without -softwared3d11 the server refuses to run on a
         // machine with no GPU attached, which is the common case for a headless game server box.
         WriteConfigIfMissing(Path.Combine(s.InstallPath, "ns_startup_args_dedi.txt"), "-dedicated -softwared3d11");
+
+        // Name and password from WGS, for installs WGS made (see ApplyNorthstarAsync). Player limits come from the playlist.
+        var cfg = Path.Combine(s.InstallPath, KeptFiles[0]);
+        if (File.Exists(cfg))
+            WriteManagedConfig(cfg, "", text =>
+            {
+                if (!string.IsNullOrWhiteSpace(s.ServerName))
+                    text = ConfigText.Line(text, "ns_server_name", "ns_server_name " + ConfigText.Quoted(s.ServerName));
+                return ConfigText.Line(text, "ns_server_password", "ns_server_password " + ConfigText.Quoted(s.ServerPassword));
+            });
         return Task.CompletedTask;
     }
 
-    public override string BuildStartArguments(GameServer s) => "-dedicated -softwared3d11";
+    // Port and player limit are launch arguments (docs.northstar.tf, "Startup args" and "Playlistvars"):
+    // max_players only counts together with -maxplayersplaylist. With WGS's default number the playlist's own
+    // limit is left in charge, so a server that never changed the field plays as before.
+    public override string BuildStartArguments(GameServer s) =>
+        $"-dedicated -softwared3d11 -port {s.ServerPort}" +
+        (s.MaxPlayers > 0 && s.MaxPlayers != DefaultMaxPlayers ? $" -maxplayersplaylist +setplaylistvaroverrides \"max_players {s.MaxPlayers}\"" : "");
 
     public override Dictionary<string, string> GetDefaultSettings() => new();
 
@@ -88,7 +103,10 @@ public class Titanfall2NorthstarPlugin : GamePluginBase
             await File.WriteAllBytesAsync(zipPath, bytes);
 
             log("[WGS] Applying Northstar...");
+            var cfg = Path.Combine(server.InstallPath, KeptFiles[0]);
+            var newSettings = !File.Exists(cfg);
             Services.LocalServerBackend.ExtractGameZip(zipPath, server.InstallPath, "NorthstarLauncher.exe", KeptFiles);
+            if (newSettings && File.Exists(cfg)) File.WriteAllText(cfg + ".wgs-managed", "WGS keeps its own settings current in the file next to this one. Delete this marker to manage the file yourself.");
             log($"[WGS] Northstar {tag} applied.");
         }
         finally

@@ -54,33 +54,39 @@ public class MindustryPlugin : GamePluginBase
         catch (Exception ex) { log($"[Mindustry] Install failed: {ex.Message}"); return false; }
     }
 
-    // Mindustry reads port/startCommands from config/config.json (relative to the jar) using the
-    // exact same key names as its interactive "config <key> <value>" console command — written
-    // proactively here so the server opens to the network automatically on first launch instead
-    // of needing someone to type "host" by hand.
-    public override Task PreStartAsync(GameServer s)
+    // The server takes console commands as program arguments, separated by commas. Its own settings are kept in
+    // config/settings.bin, so this is the way to hand it the port, name and player limit set in WGS.
+    public override string BuildStartArguments(GameServer s)
     {
-        WriteConfigIfMissing(Path.Combine(s.InstallPath, "config", "config.json"), BuildConfig(s));
-        return Task.CompletedTask;
-    }
+        static string Clean(string? v) => (v ?? "").Replace(",", " ").Replace("\"", "").Trim();
+        var commands = new List<string> { $"config port {s.ServerPort}" };
+        var name = Clean(s.ServerName);
+        if (name.Length > 0) commands.Add($"config name {name}");
+        if (s.MaxPlayers > 0) commands.Add($"playerlimit {s.MaxPlayers}");
 
-    private string BuildConfig(GameServer s)
-    {
+        // "host [mapname] [mode]": without arguments it is survival on a random map, a mode needs a map name.
         var mode = S(s, "gameMode", "survival");
-        return
-            $$"""
-            {
-              "port": {{s.ServerPort}},
-              "startCommands": "host {{mode}}"
-            }
-            """;
+        var map  = Clean(S(s, "mapName", "")).Replace(' ', '_');
+        if (mode is not ("sandbox" or "attack" or "pvp")) mode = "survival";
+        if (map.Length == 0 && mode != "survival") map = mode == "pvp" ? "Veins" : "Glacier";
+        // An owner's own startup commands ("config startCommands ...") run after these, so they decide what is hosted.
+        if (!HasOwnStartCommands(s)) commands.Add(map.Length == 0 ? "host" : $"host {map} {mode}");
+
+        return $"-jar \"{Path.Combine(s.InstallPath, "server.jar")}\" \"{string.Join(",", commands)}\"";
     }
 
-    public override string BuildStartArguments(GameServer s) => $"-jar \"{s.InstallPath}\\server.jar\"";
+    // The server saves a setting in config/settings.bin only once it has been set.
+    private static bool HasOwnStartCommands(GameServer s)
+    {
+        var settings = Path.Combine(s.InstallPath, "config", "settings.bin");
+        try { return File.Exists(settings) && File.ReadAllBytes(settings).AsSpan().IndexOf("startCommands"u8) >= 0; }
+        catch (IOException) { return false; }
+    }
 
     public override Dictionary<string, string> GetDefaultSettings() => new()
     {
         ["gameMode"] = "survival",
+        ["mapName"]  = "",
     };
 
     public override List<ConfigField> GetConfigFields()
@@ -88,7 +94,8 @@ public class MindustryPlugin : GamePluginBase
         var fields = BaseFields();
         fields.AddRange([
             new() { Key = "gameMode", Label = "Game mode", FieldType = ConfigFieldType.Dropdown, DefaultValue = "survival",
-                    Options = ["survival", "sandbox", "attack", "pvp", "hexed"] },
+                    Options = ["survival", "sandbox", "attack", "pvp"] },
+            new() { Key = "mapName", Label = "Map (empty = automatic)", FieldType = ConfigFieldType.Text, DefaultValue = "" },
         ]);
         return fields;
     }

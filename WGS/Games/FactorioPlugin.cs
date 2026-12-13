@@ -41,7 +41,7 @@ public class FactorioPlugin : GamePluginBase
             await CreateSaveAsync(s.InstallPath, savePath);
         }
 
-        WriteConfigIfMissing(Path.Combine(s.InstallPath, "server-settings.json"), BuildServerSettings(s));
+        WriteManagedConfig(Path.Combine(s.InstallPath, "server-settings.json"), SettingsTemplate, text => ApplySettings(text, s));
     }
 
     private static async Task CreateSaveAsync(string installPath, string savePath)
@@ -66,38 +66,39 @@ public class FactorioPlugin : GamePluginBase
         catch { /* save creation failed — server start will surface the real error */ }
     }
 
-    private string BuildServerSettings(GameServer s)
+    private string ApplySettings(string text, GameServer s) => ConfigText.Json(text, json =>
     {
-        var name = string.IsNullOrWhiteSpace(s.ServerName) ? "WGS Factorio Server" : s.ServerName;
-        var pass = s.ServerPassword ?? "";
-        var isPublic = S(s, "public", "false") == "true" ? "true" : "false";
-        return
-            $$"""
-            {
-              "name": "{{name}}",
-              "description": "",
-              "tags": [],
-              "max_players": {{s.MaxPlayers}},
-              "visibility": { "public": {{isPublic}}, "lan": true },
-              "username": "",
-              "password": "{{pass}}",
-              "game_password": "{{pass}}",
-              "require_user_verification": true,
-              "max_upload_in_kilobytes_per_second": 0,
-              "max_upload_slots": 5,
-              "minimum_latency_in_ticks": 0,
-              "ignore_player_limit_for_returning_players": false,
-              "allow_commands": "admins-only",
-              "autosave_interval": 10,
-              "autosave_slots": 5,
-              "afk_autokick_interval": 0,
-              "auto_pause": false,
-              "only_admins_can_pause_the_game": true,
-              "autosave_only_on_server": true,
-              "non_blocking_saving": false
-            }
-            """;
-    }
+        json["name"]          = string.IsNullOrWhiteSpace(s.ServerName) ? "WGS Factorio Server" : s.ServerName;
+        json["max_players"]   = s.MaxPlayers;
+        json["game_password"] = s.ServerPassword ?? "";
+        if (json["visibility"] is not System.Text.Json.Nodes.JsonObject visibility) json["visibility"] = visibility = new();
+        visibility["public"] = S(s, "public", "false") == "true";
+    });
+
+    // "password" belongs to "username" (the factorio.com account), so it is left for the owner to fill in.
+    private const string SettingsTemplate =
+        """
+        {
+          "description": "",
+          "tags": [],
+          "visibility": { "public": false, "lan": true },
+          "username": "",
+          "password": "",
+          "require_user_verification": true,
+          "max_upload_in_kilobytes_per_second": 0,
+          "max_upload_slots": 5,
+          "minimum_latency_in_ticks": 0,
+          "ignore_player_limit_for_returning_players": false,
+          "allow_commands": "admins-only",
+          "autosave_interval": 10,
+          "autosave_slots": 5,
+          "afk_autokick_interval": 0,
+          "auto_pause": false,
+          "only_admins_can_pause_the_game": true,
+          "autosave_only_on_server": true,
+          "non_blocking_saving": false
+        }
+        """;
 
     public override string BuildStartArguments(GameServer s)
     {

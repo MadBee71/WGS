@@ -23,10 +23,26 @@ public class CoreKeeperPlugin : GamePluginBase, IWorkshopPlugin
 
     protected override bool FilterUnityShaderNoise => true;
 
-    public override string BuildStartArguments(GameServer s) =>
-        $"-batchmode -nographics -port {s.ServerPort} -queryport {s.QueryPort} -maxplayers {s.MaxPlayers}";
+    // The arguments go through Launch.bat and Launch.ps1, which drop quotation marks: a value with spaces or symbols
+    // cannot be passed (a quoted one stops the script from starting the server), so only plain words are sent.
+    public override string BuildStartArguments(GameServer s)
+    {
+        var args = $"-batchmode -nographics -port {s.ServerPort} -queryport {s.QueryPort} -maxplayers {s.MaxPlayers}";
+        if (IsPlainWord(s.ServerName)) args += $" -worldname {s.ServerName}";
+        if (IsPlainWord(s.ServerPassword)) args += $" -password {s.ServerPassword}";
+        return args;
+    }
+
+    private static bool IsPlainWord(string? v) =>
+        !string.IsNullOrEmpty(v) && v.Length <= 28 && v.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-');
 
     public override Dictionary<string, string> GetDefaultSettings() => new();
 
-    public override List<ConfigField> GetConfigFields() => BaseFields();
+    public override List<ConfigField> GetConfigFields()
+    {
+        var fields = BaseFields();
+        const string rule = "Used only as one word of letters, numbers, - and _ (up to 28 characters).";
+        foreach (var field in fields.Where(f => f.Key is "serverName" or "serverPass")) field.Description = rule;
+        return fields;
+    }
 }

@@ -73,6 +73,20 @@ public class LuantiPlugin : GamePluginBase
         finally { try { Directory.Delete(tmp, true); } catch { } }
     }
 
+    // Luanti reads minetest.conf from the install folder; a conf that was not created by WGS is left alone.
+    public override Task PreStartAsync(GameServer s)
+    {
+        WriteManagedConfig(Path.Combine(s.InstallPath, "minetest.conf"), "", text =>
+        {
+            if (!string.IsNullOrWhiteSpace(s.ServerName))
+                text = ConfigText.Line(text, "server_name", "server_name = " + IniEdit.Clean(s.ServerName));
+            text = ConfigText.Line(text, "max_users", "max_users = " + s.MaxPlayers);
+            // Luanti has no server password; this is the password a new player account must use.
+            return ConfigText.Line(text, "default_password", "default_password = " + IniEdit.Clean(s.ServerPassword));
+        });
+        return Task.CompletedTask;
+    }
+
     public override string BuildStartArguments(GameServer s)
         => $"--server --port {s.ServerPort} --gameid {S(s, "gameId", "minetest")} --worldname \"{S(s, "worldName", "world")}\"";
 

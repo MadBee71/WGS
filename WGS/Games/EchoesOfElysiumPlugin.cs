@@ -28,24 +28,27 @@ public class EchoesOfElysiumPlugin : GamePluginBase, IA2SQueryPlugin
     public int GetA2SPort(Models.GameServer server) => server.QueryPort > 0 ? server.QueryPort : DefaultQueryPort;
     public override Task PreStartAsync(GameServer s)
     {
-        var configPath = Path.Combine(s.InstallPath, "config.json");
-        WriteConfigIfMissing(configPath,
-            $$"""
+        WriteManagedConfig(Path.Combine(s.InstallPath, "config.json"),
+            """
             {
-              "address": "{{s.ServerIp}}",
               "backupFreqMins": 30,
               "backupsEnabled": "true",
               "enableProfiling": "true",
               "gameDataDir": "./GameData/",
               "logsDir": "./logs/",
               "maxBackups": 5,
-              "name": "{{s.ServerName}}",
-              "password": "{{(s.ServerPassword ?? "").Replace("\\", "\\\\").Replace("\"", "\\\"")}}",
-              "port": {{s.ServerPort}},
               "saveFreqMins": 5,
               "worldDataDir": "./world/"
             }
-            """);
+            """,
+            text => ConfigText.Json(text, json =>
+            {
+                json["address"]  = s.ServerIp;
+                json["name"]     = s.ServerName;
+                json["password"] = s.ServerPassword ?? "";
+                json["port"]     = s.ServerPort;
+                json["maxConnections"] = s.MaxPlayers;
+            }));
         return Task.CompletedTask;
     }
 

@@ -1,3 +1,4 @@
+using System.IO;
 using WGS.Models;
 
 namespace WGS.Games;
@@ -15,6 +16,25 @@ public class RisingStorm2VietnamPlugin : GamePluginBase
     public override int    DefaultPort     => 7777;
     public override int    DefaultQueryPort => 27015;
     public override int    DefaultMaxPlayers => 64;
+
+    // The server writes ROGame.ini itself on its first start.
+    private static string ConfigPath(GameServer s) => Path.Combine(s.InstallPath, "ROGame", "Config", "ROGame.ini");
+
+    private static string Apply(string text, GameServer s) => ConfigText.Ini(
+        ConfigText.Ini(text, "Engine.GameReplicationInfo", ("ServerName", s.ServerName)),
+        "Engine.AccessControl", ("GamePassword", s.ServerPassword ?? ""));
+
+    public override Task OnNewInstallAsync(GameServer s)
+    {
+        if (!File.Exists(ConfigPath(s))) WriteManagedConfig(ConfigPath(s), "", t => Apply(t, s));
+        return Task.CompletedTask;
+    }
+
+    public override Task PreStartAsync(GameServer s)
+    {
+        if (File.Exists(ConfigPath(s))) WriteManagedConfig(ConfigPath(s), "", t => Apply(t, s));
+        return Task.CompletedTask;
+    }
 
     public override string BuildStartArguments(GameServer s)
     {

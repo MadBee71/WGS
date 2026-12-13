@@ -20,6 +20,16 @@ public class NightingalePlugin : GamePluginBase, IRestPlayersPlugin
     public override string BuildStartArguments(GameServer s)
         => $"-log -port={s.ServerPort} -statusPort={s.QueryPort}";
 
+    // NWX\Config\ExampleServerSettings.ini lists the password here; the server has no name setting.
+    public override Task PreStartAsync(GameServer s)
+    {
+        var folder = System.IO.Path.Combine(s.InstallPath, "NWX", "Config");
+        if (System.IO.Directory.Exists(folder))
+            WriteManagedConfig(System.IO.Path.Combine(folder, "ServerSettings.ini"), "[/Script/NWX.NWXServerSettings]\n",
+                t => ConfigText.Ini(t, "/Script/NWX.NWXServerSettings", ("Password", s.ServerPassword ?? "")));
+        return Task.CompletedTask;
+    }
+
     public override Dictionary<string, string> GetDefaultSettings() => new();
     public override List<ConfigField> GetConfigFields() => BaseFields();
 

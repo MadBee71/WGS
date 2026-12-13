@@ -1,3 +1,4 @@
+using System.IO;
 using WGS.Models;
 
 namespace WGS.Games;
@@ -20,6 +21,22 @@ public class BeyondTheWirePlugin : GamePluginBase, IA2SQueryPlugin
     public int GetA2SPort(Models.GameServer server) => server.QueryPort > 0 ? server.QueryPort : DefaultQueryPort;
     public override string BuildStartArguments(GameServer s)
         => $"Port={s.ServerPort} QueryPort={s.QueryPort} -log -fullcrashdump";
+
+    private static string ConfigPath(GameServer s) => Path.Combine(s.InstallPath, "WireGame", "ServerConfig", "Server.cfg");
+
+    public override Task OnNewInstallAsync(GameServer s)
+    {
+        if (File.Exists(ConfigPath(s))) MarkManaged(ConfigPath(s));
+        return Task.CompletedTask;
+    }
+
+    public override Task PreStartAsync(GameServer s)
+    {
+        if (File.Exists(ConfigPath(s)))
+            WriteManagedConfig(ConfigPath(s), "", t => ConfigText.Plain(t,
+                ("ServerName", ConfigText.Quoted(s.ServerName)), ("MaxPlayers", s.MaxPlayers.ToString()), ("ServerPassword", s.ServerPassword ?? "")));
+        return Task.CompletedTask;
+    }
 
     public override Dictionary<string, string> GetDefaultSettings() => new();
     public override List<ConfigField> GetConfigFields() => BaseFields();

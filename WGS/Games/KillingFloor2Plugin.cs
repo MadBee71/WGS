@@ -1,3 +1,4 @@
+using System.IO;
 using WGS.Models;
 
 namespace WGS.Games;
@@ -36,6 +37,25 @@ public class KillingFloor2Plugin : GamePluginBase, IWorkshopPlugin, IA2SQueryPlu
 
     public string A2SHost => "127.0.0.1";
     public int GetA2SPort(Models.GameServer server) => server.QueryPort > 0 ? server.QueryPort : DefaultQueryPort;
+    // The server writes PCServer-KFGame.ini itself on its first start.
+    private static string ConfigPath(GameServer s) => Path.Combine(s.InstallPath, "KFGame", "Config", "PCServer-KFGame.ini");
+
+    private static string Apply(string text, GameServer s) => ConfigText.Ini(
+        ConfigText.Ini(text, "Engine.GameReplicationInfo", ("ServerName", s.ServerName)),
+        "Engine.AccessControl", ("GamePassword", s.ServerPassword ?? ""));
+
+    public override Task OnNewInstallAsync(GameServer s)
+    {
+        if (!File.Exists(ConfigPath(s))) WriteManagedConfig(ConfigPath(s), "", t => Apply(t, s));
+        return Task.CompletedTask;
+    }
+
+    public override Task PreStartAsync(GameServer s)
+    {
+        if (File.Exists(ConfigPath(s))) WriteManagedConfig(ConfigPath(s), "", t => Apply(t, s));
+        return Task.CompletedTask;
+    }
+
     public override string BuildStartArguments(GameServer s)
     {
         var map  = S(s, "map",        "KF-BioticsLab");

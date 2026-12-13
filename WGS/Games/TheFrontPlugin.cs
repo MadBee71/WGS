@@ -23,7 +23,7 @@ public class TheFrontPlugin : GamePluginBase, IA2SQueryPlugin
     {
         var configServerName = new Random().Next(100000000, 999999999).ToString();
         var config =
-            $"[BaseServerConfig]\r\nServerName={s.ServerName}\r\nServerPassword=\r\nPort={s.ServerPort}\r\nQueryPort={s.QueryPort}\r\nSaveWorldInterval=300\r\n";
+            $"[BaseServerConfig]\r\nServerName={s.ServerName}\r\nServerPassword={IniEdit.Clean(s.ServerPassword)}\r\nPort={s.ServerPort}\r\nQueryPort={s.QueryPort}\r\nSaveWorldInterval=300\r\nQueueThreshold={s.MaxPlayers}\r\n";
         var dir = Path.Combine(s.InstallPath, "TheFrontManager");
         Directory.CreateDirectory(dir);
         File.WriteAllText(Path.Combine(dir, $"ServerConfig_{configServerName}.ini"), config);

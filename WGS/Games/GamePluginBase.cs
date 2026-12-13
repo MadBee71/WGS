@@ -216,6 +216,36 @@ public abstract class GamePluginBase : IGamePlugin
         File.WriteAllText(path, content);
     }
 
+    /// <summary>
+    /// A settings file that WGS creates itself: the values set in WGS are written into it at every start, the rest of the
+    /// file stays. A file that was there before (shipped with the game, or written by the owner) is never changed.
+    /// </summary>
+    /// <summary>
+    /// Lets WGS keep its settings current in a file that came with the game or that the server writes itself.
+    /// Called for a new installation only, so the files of existing servers stay as they are.
+    /// </summary>
+    protected static void MarkManaged(string path)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path + ".wgs-managed", "WGS keeps its own settings current in the file next to this one. Delete this marker to manage the file yourself.");
+    }
+
+    protected static void WriteManagedConfig(string path, string seed, Func<string, string> apply)
+    {
+        var marker = path + ".wgs-managed";
+        if (!File.Exists(path))
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, apply(seed));
+            MarkManaged(path);
+            return;
+        }
+        if (!File.Exists(marker)) return;
+        var old = File.ReadAllText(path);
+        var updated = apply(old);
+        if (updated != old) File.WriteAllText(path, updated);
+    }
+
     protected string S(GameServer server, string key, string fallback = "")
         => server.GameSpecificSettings.TryGetValue(key, out var v) ? v : fallback;
 

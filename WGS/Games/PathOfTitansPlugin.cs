@@ -20,7 +20,7 @@ public class PathOfTitansPlugin : GamePluginBase
     public override string Description     => "⚠ Requires an Alderon Games auth token BEFORE installing (Settings → Auth token) — Dinosaur MMO installed via Alderon Games' own AlderonGamesCmd tool";
     public override string Category        => "Survival";
     public override int    SteamAppId      => 0;
-    public override string Executable      => "PathOfTitansServer-Win64-Shipping.exe";
+    public override string Executable      => @"PathOfTitans\Binaries\Win64\PathOfTitansServer-Win64-Shipping.exe";
     public override int    DefaultPort     => 7777;
     public override int    DefaultQueryPort => 7778;
     public override int    DefaultMaxPlayers => 200;
@@ -50,7 +50,7 @@ public class PathOfTitansPlugin : GamePluginBase
             await stream.CopyToAsync(file);
 
         log("[PathOfTitans] Running AlderonGamesCmd install...");
-        var branch = S(server, "betaBranch", "public");
+        var branch = Branch(server);
         var args = $"--game path-of-titans --server true --beta-branch {branch} --auth-token {token} --install-dir \"{server.InstallPath}\"";
 
         var psi = new ProcessStartInfo
@@ -84,35 +84,47 @@ public class PathOfTitansPlugin : GamePluginBase
         return proc.ExitCode == 0;
     }
 
+    // Keys, section and launch arguments as on Alderon's hosting wiki (hosting.pathoftitans.wiki, "Server
+    // Configurations" and "Server Setup").
+    private string Branch(GameServer s)
+    {
+        var branch = S(s, "betaBranch", "production").Trim();
+        // "public" was WGS's earlier default, the game has no such branch.
+        return branch.Length == 0 || branch == "public" ? "production" : branch;
+    }
+
+    // Every server needs its own id that stays the same between starts.
+    private static string GuidPath(GameServer s) => Path.Combine(s.InstallPath, "wgs_server_guid.txt");
+
+    private static string ServerGuid(GameServer s)
+    {
+        if (File.Exists(GuidPath(s)) && Guid.TryParse(File.ReadAllText(GuidPath(s)).Trim(), out var existing))
+            return existing.ToString();
+        var created = Guid.NewGuid().ToString();
+        Directory.CreateDirectory(s.InstallPath);
+        File.WriteAllText(GuidPath(s), created);
+        return created;
+    }
+
     public override Task PreStartAsync(GameServer s)
     {
-        WriteConfigIfMissing(Path.Combine(s.InstallPath, "PathOfTitans", "Saved", "Config", "WindowsServer", "Game.ini"), BuildConfig(s));
+        ServerGuid(s);
+        var name = string.IsNullOrWhiteSpace(s.ServerName) ? "WGS Path of Titans Server" : s.ServerName;
+        WriteManagedConfig(Path.Combine(s.InstallPath, "PathOfTitans", "Saved", "Config", "WindowsServer", "Game.ini"), "",
+            text => ConfigText.Ini(text, "/Script/PathOfTitans.IGameSession",
+                ("ServerName", name.Trim().Replace(' ', '_')),
+                ("MaxPlayers", s.MaxPlayers.ToString()),
+                ("ServerPassword", s.ServerPassword ?? "")));
         return Task.CompletedTask;
     }
 
-    private string BuildConfig(GameServer s)
-    {
-        var name = string.IsNullOrWhiteSpace(s.ServerName) ? "WGS Path of Titans Server" : s.ServerName;
-        var pass = s.ServerPassword ?? "";
-        return
-            $"""
-            [/Script/Nomad.NomadGameSession]
-            ServerName={name}
-            MaxPlayers={s.MaxPlayers}
-            ServerPassword={pass}
-            """;
-    }
-
     public override string BuildStartArguments(GameServer s)
-    {
-        var token = S(s, "authToken", "");
-        return $"Nomad?Port={s.ServerPort}?QueryPort={s.QueryPort}?AuthToken={token}";
-    }
+        => $"-log -Port={s.ServerPort} -BranchKey={Branch(s)} -AuthToken={S(s, "authToken", "")} -ServerGUID={ServerGuid(s)} -Database=Local";
 
     public override Dictionary<string, string> GetDefaultSettings() => new()
     {
         ["authToken"]   = "",
-        ["betaBranch"]  = "public",
+        ["betaBranch"]  = "production",
     };
 
     public override List<ConfigField> GetConfigFields()
@@ -121,7 +133,7 @@ public class PathOfTitansPlugin : GamePluginBase
         fields.AddRange([
             new() { Key = "authToken", Label = "Alderon Games auth token", FieldType = ConfigFieldType.Password, DefaultValue = "",
                     Description = "Per-server token — generate one on the Alderon Games PoT hosting token page. Required for both install and start." },
-            new() { Key = "betaBranch", Label = "Branch", FieldType = ConfigFieldType.Text, DefaultValue = "public" },
+            new() { Key = "betaBranch", Label = "Branch", FieldType = ConfigFieldType.Text, DefaultValue = "production" },
         ]);
         return fields;
     }

@@ -1,3 +1,4 @@
+using System.IO;
 using WGS.Models;
 
 namespace WGS.Games;
@@ -19,6 +20,18 @@ public class HumanitZPlugin : GamePluginBase, IA2SQueryPlugin
     public int GetA2SPort(Models.GameServer server) => server.QueryPort > 0 ? server.QueryPort : DefaultQueryPort;
     public override string BuildStartArguments(GameServer s)
         => $"-Port={s.ServerPort} -QueryPort={s.QueryPort} -log";
+
+    // The server's ReadMe: GameServerSettings.ini is made from the shipped REF_GameServerSettings.ini.
+    public override Task PreStartAsync(GameServer s)
+    {
+        var folder = Path.Combine(s.InstallPath, "HumanitZServer");
+        var reference = Path.Combine(folder, "REF_GameServerSettings.ini");
+        if (File.Exists(reference))
+            WriteManagedConfig(Path.Combine(folder, "GameServerSettings.ini"), File.ReadAllText(reference), t => ConfigText.Ini(t, "Host Settings",
+                ("ServerName", ConfigText.Quoted(s.ServerName)), ("Password", ConfigText.Quoted(s.ServerPassword)),
+                ("MaxPlayers", s.MaxPlayers.ToString())));
+        return Task.CompletedTask;
+    }
 
     public override Dictionary<string, string> GetDefaultSettings() => new();
     public override List<ConfigField> GetConfigFields() => BaseFields();

@@ -1,3 +1,4 @@
+using System.IO;
 using WGS.Models;
 
 namespace WGS.Games;
@@ -27,6 +28,24 @@ public class DSTPlugin : GamePluginBase, IWorkshopPlugin
         var cluster = S(s, "cluster", "MyDediServer");
         var shard   = S(s, "shard",   "Master");
         return $"-console -cluster {cluster} -shard {shard} -port {s.ServerPort}";
+    }
+
+    // cluster.ini is in the Windows account's Documents, not in the install folder. It is only made for a cluster
+    // that already has its token; a cluster.ini the owner made or copied there first is never changed.
+    public override Task PreStartAsync(GameServer s)
+    {
+        ApplyCluster(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
+            "Klei", "DoNotStarveTogether", S(s, "cluster", "MyDediServer")), s);
+        return Task.CompletedTask;
+    }
+
+    internal static void ApplyCluster(string folder, GameServer s)
+    {
+        var ini = Path.Combine(folder, "cluster.ini");
+        if (!File.Exists(ini) && !File.Exists(Path.Combine(folder, "cluster_token.txt"))) return;
+        WriteManagedConfig(ini, "", t => ConfigText.Ini(
+            ConfigText.Ini(t, "GAMEPLAY", ("max_players", s.MaxPlayers.ToString())),
+            "NETWORK", ("cluster_name", s.ServerName), ("cluster_password", s.ServerPassword ?? "")));
     }
 
     public override Dictionary<string, string> GetDefaultSettings() => new()

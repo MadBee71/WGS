@@ -20,25 +20,16 @@ public class MTASAPlugin : GamePluginBase
 
     public override Task PreStartAsync(GameServer s)
     {
-        WriteConfigIfMissing(Path.Combine(s.InstallPath, "mods", "deathmatch", "mtaserver.conf"), BuildConfig(s));
+        WriteManagedConfig(Path.Combine(s.InstallPath, "mods", "deathmatch", "mtaserver.conf"), "<config></config>",
+            text => ConfigText.Xml(text, root =>
+            {
+                root.SetElementValue("servername", string.IsNullOrWhiteSpace(s.ServerName) ? "WGS MTA Server" : s.ServerName);
+                root.SetElementValue("serverport", s.ServerPort);
+                root.SetElementValue("maxplayers", s.MaxPlayers);
+                root.SetElementValue("httpport", s.ServerPort + 2);
+                root.SetElementValue("password", s.ServerPassword ?? "");
+            }));
         return Task.CompletedTask;
-    }
-
-    private string BuildConfig(GameServer s)
-    {
-        var name = string.IsNullOrWhiteSpace(s.ServerName) ? "WGS MTA Server" : s.ServerName;
-        var pass = s.ServerPassword ?? "";
-        var httpPort = s.ServerPort + 2;
-        return
-            $"""
-            <config>
-                <servername>{name}</servername>
-                <serverport>{s.ServerPort}</serverport>
-                <maxplayers>{s.MaxPlayers}</maxplayers>
-                <httpport>{httpPort}</httpport>
-                <password>{pass}</password>
-            </config>
-            """;
     }
 
     public override string BuildStartArguments(GameServer s) => string.Empty;
