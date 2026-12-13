@@ -437,6 +437,21 @@
                     <StackPanel Margin="24">
                         <TextBlock Text="Server settings" Style="{StaticResource SectionHeader}"/>
 
+                        <Border Style="{StaticResource Card}" Margin="0,0,0,16"
+                                Visibility="{Binding HasWorldImport, Converter={StaticResource BoolToVis}}">
+                            <StackPanel>
+                                <TextBlock Text="World" FontSize="14" FontWeight="SemiBold"
+                                           Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,8"/>
+                                <TextBlock Text="{Binding WorldImportHelp, Mode=OneWay}" FontSize="12" TextWrapping="Wrap"
+                                           Foreground="{StaticResource TextMutedBrush}" Margin="0,0,0,12"/>
+                                <Button Content="Import world..." Style="{StaticResource GhostButton}" HorizontalAlignment="Left"
+                                        Command="{Binding ImportWorldCommand}"/>
+                                <TextBlock Text="{Binding WorldImportStatus}" FontSize="12" TextWrapping="Wrap" Margin="0,12,0,0"
+                                           Foreground="{StaticResource TextSecondaryBrush}"
+                                           Visibility="{Binding HasWorldImportStatus, Converter={StaticResource BoolToVis}}"/>
+                            </StackPanel>
+                        </Border>
+
                         <Border Style="{StaticResource Card}" Margin="0,0,0,16">
                             <Grid>
                                 <Grid.ColumnDefinitions>
@@ -595,7 +610,12 @@
                                             <StackPanel Width="280" Margin="0,0,16,12">
                                                 <TextBlock Text="{Binding Field.Label}" Style="{StaticResource FieldLabel}"/>
                                                 <TextBox Text="{Binding Value, UpdateSourceTrigger=PropertyChanged}"
-                                                         Style="{StaticResource DarkTextBox}"/>
+                                                         Style="{StaticResource DarkTextBox}"
+                                                         Visibility="{Binding IsText, Converter={StaticResource BoolToVis}}"/>
+                                                <ComboBox ItemsSource="{Binding Choices, Mode=OneTime}"
+                                                          SelectedItem="{Binding Value, Mode=TwoWay}"
+                                                          Style="{StaticResource DarkComboBox}"
+                                                          Visibility="{Binding IsChoice, Converter={StaticResource BoolToVis}}"/>
                                                 <TextBlock Text="{Binding Field.Description}" FontSize="10"
                                                            Foreground="{StaticResource TextMutedBrush}" Margin="0,3,0,0"
                                                            TextWrapping="Wrap"

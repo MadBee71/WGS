@@ -48,7 +48,11 @@ public class ASKAPlugin : GamePluginBase, IWorkshopPlugin, IA2SQueryPlugin
         if (!File.Exists(path)) return Task.CompletedTask;
         var lines = File.ReadAllLines(path);
         Set(lines, "server name", s.ServerName);
-        Set(lines, "display name", S(s, "worldName", "ASKAWorld"));
+        // Only a name typed into WGS replaces the file's (GitHub issue #21: the field's old default "ASKAWorld" was
+        // written at every start and undid the owner's own display name). "ASKAWorld" still fills an empty line.
+        var session = S(s, "worldName").Trim();
+        if (session.Length > 0 && session != "ASKAWorld") Set(lines, "display name", session);
+        else if (lines.Any(l => System.Text.RegularExpressions.Regex.IsMatch(l, @"^\s*display name\s*=\s*$"))) Set(lines, "display name", "ASKAWorld");
         Set(lines, "password", s.ServerPassword ?? "");
         Set(lines, "steam game port", s.ServerPort.ToString());
         Set(lines, "steam query port", (s.QueryPort > 0 ? s.QueryPort : DefaultQueryPort).ToString());
@@ -77,7 +81,7 @@ public class ASKAPlugin : GamePluginBase, IWorkshopPlugin, IA2SQueryPlugin
 
     public override Dictionary<string, string> GetDefaultSettings() => new()
     {
-        ["worldName"] = "ASKAWorld",
+        ["worldName"] = "",
         ["authToken"] = "",
     };
 
@@ -85,8 +89,8 @@ public class ASKAPlugin : GamePluginBase, IWorkshopPlugin, IA2SQueryPlugin
     {
         var fields = BaseFields().Where(f => f.Key != "maxPlayers").ToList();
         fields.AddRange([
-            new() { Key = "worldName", Label = "Session name", FieldType = ConfigFieldType.Text, DefaultValue = "ASKAWorld",
-                    Description = "Name of a new save in the session list (an existing save keeps its own name)." },
+            new() { Key = "worldName", Label = "Session name", FieldType = ConfigFieldType.Text, DefaultValue = "",
+                    Description = "The 'display name' in server properties.txt. Empty = the name in the file is kept." },
             new() { Key = "authToken", Label = "Game server token", FieldType = ConfigFieldType.Password, DefaultValue = "",
                     Description = "Needed when Steam is not running and logged in on this PC — without it the session does not open (\"CustomAuthenticationFailed\"). Create one at steamcommunity.com/dev/managegameservers for app 1898300." },
         ]);

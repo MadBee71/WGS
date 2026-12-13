@@ -56,7 +56,7 @@ public class WindRosePlugin : GamePluginBase
         if (!File.Exists(DescriptionFile(s)) && HasWorld(s))
             return "Windrose: R5\\ServerDescription.json is missing, but this server has a world. Without the file the server " +
                    "would start a new world. Restore a backup (WGS backups include the file) or copy the file back, then start again.";
-        return null;
+        return ValidateWorldRules(s);
     }
 
     private static bool HasWorld(GameServer s)
@@ -71,8 +71,161 @@ public class WindRosePlugin : GamePluginBase
         catch { return false; }
     }
 
+    // World rules, per the DedicatedServer.md shipped with the server (and tested with build 0.10.0.9): they are in the
+    // world's WorldDescription.json, and R5WorldDescriptionUpdater.exe has to take the change into the world - without
+    // it the server restores the old values at the next start.
+    private const string Unchanged = "Unchanged";
+    private const string TagPrefix = "WDS.Parameter.";
+    private static readonly (string Key, string Tag, string Label, double Min, double Max)[] Multipliers =
+    [
+        ("wrMobHealth",  "MobHealthMultiplier",              "Enemy health",                    0.2, 5.0),
+        ("wrMobDamage",  "MobDamageMultiplier",              "Enemy damage",                    0.2, 5.0),
+        ("wrShipHealth", "ShipsHealthMultiplier",            "Enemy ship health",               0.4, 5.0),
+        ("wrShipDamage", "ShipsDamageMultiplier",            "Enemy ship damage",               0.2, 2.5),
+        ("wrBoarding",   "BoardingDifficultyMultiplier",     "Boarding difficulty",             0.2, 5.0),
+        ("wrCoop",       "Coop.StatsCorrectionModifier",     "Enemy scaling with player count", 0.0, 2.0),
+        ("wrCoopShip",   "Coop.ShipStatsCorrectionModifier", "Ship scaling with player count",  0.0, 2.0),
+    ];
+    private static readonly (string Key, string Tag, string Label)[] Switches =
+    [
+        ("wrSharedQuests", "Coop.SharedQuests", "Shared co-op quests"),
+        ("wrImmersive",    "EasyExplore",       "Immersive exploration"),
+    ];
+
+    private string Chosen(GameServer s, string key)
+    {
+        var value = S(s, key).Trim();
+        return value == Unchanged ? "" : value;
+    }
+
+    private bool HasOwnRules(GameServer s) =>
+        Chosen(s, "wrCombat").Length > 0 || Multipliers.Any(m => Chosen(s, m.Key).Length > 0) || Switches.Any(w => Chosen(s, w.Key).Length > 0);
+
+    private string? ValidateWorldRules(GameServer s)
+    {
+        foreach (var m in Multipliers)
+        {
+            var text = Chosen(s, m.Key);
+            if (text.Length > 0 && !(WorldRules.TryNumber(text, out var v) && v >= m.Min && v <= m.Max))
+                return FormattableString.Invariant($"Windrose: '{m.Label}' must be a number from {m.Min} to {m.Max}. Change it or leave it empty.");
+        }
+        return Chosen(s, "wrPreset").Length > 0 && HasOwnRules(s)
+            ? "Windrose: use either the world difficulty preset or your own world rules. Set the preset to 'Unchanged' or clear the rule fields."
+            : null;
+    }
+
+    /// <summary>The WorldDescription.json of the world the server loads.</summary>
+    private static string? WorldFile(GameServer s)
+    {
+        if (!File.Exists(DescriptionFile(s))) return null;
+        var id = (string?)WorldRules.ReadObject(DescriptionFile(s))["ServerDescription_Persistent"]?["WorldIslandId"];
+        var root = Path.Combine(SaveProfilesDir(s), "Default", "RocksDB_v2");
+        if (string.IsNullOrEmpty(id) || !Directory.Exists(root)) return null;
+        return Directory.GetDirectories(root)
+            .Select(version => Path.Combine(version, "Worlds", id, "WorldDescription.json"))
+            .Where(File.Exists)
+            .OrderByDescending(File.GetLastWriteTimeUtc)
+            .FirstOrDefault();
+    }
+
+    /// <summary>Puts the rules set in WGS into a world description. Returns false when nothing changes.</summary>
+    internal bool EditWorld(GameServer s, JObject root)
+    {
+        if (root["WorldDescription"] is not JObject world) return false;
+        var before = world.ToString(Formatting.None);
+        JObject Group(JObject parent, string name)
+        {
+            if (parent[name] is not JObject group) parent[name] = group = new JObject();
+            return group;
+        }
+        static string Tag(string name) => "{\"TagName\": \"" + TagPrefix + name + "\"}";
+
+        var preset = Chosen(s, "wrPreset");
+        if (preset.Length > 0)
+        {
+            // With empty groups the server fills in the preset's own values.
+            if ((string?)world["WorldPresetType"] != preset)
+            {
+                world["WorldPresetType"] = preset;
+                world["WorldSettings"] = new JObject
+                    { ["BoolParameters"] = new JObject(), ["FloatParameters"] = new JObject(), ["TagParameters"] = new JObject() };
+            }
+        }
+        else if (HasOwnRules(s))
+        {
+            var settings = Group(world, "WorldSettings");
+            var changed = false;
+            foreach (var m in Multipliers)
+            {
+                if (!WorldRules.TryNumber(Chosen(s, m.Key), out var v)) continue;
+                var group = Group(settings, "FloatParameters");
+                if (group[Tag(m.Tag)] is { } now && Math.Abs((double)now - v) < 0.0001) continue;
+                group[Tag(m.Tag)] = v;
+                changed = true;
+            }
+            foreach (var w in Switches)
+            {
+                var text = Chosen(s, w.Key);
+                if (text.Length == 0) continue;
+                var group = Group(settings, "BoolParameters");
+                if (group[Tag(w.Tag)] is { } now && (bool)now == (text == "On")) continue;
+                group[Tag(w.Tag)] = text == "On";
+                changed = true;
+            }
+            var combat = Chosen(s, "wrCombat");
+            if (combat.Length > 0)
+            {
+                var value = TagPrefix + "CombatDifficulty." + combat;
+                var group = Group(settings, "TagParameters");
+                if ((string?)group[Tag("CombatDifficulty")]?["TagName"] != value)
+                {
+                    group[Tag("CombatDifficulty")] = new JObject { ["TagName"] = value };
+                    changed = true;
+                }
+            }
+            if (changed) world["WorldPresetType"] = "Custom";
+        }
+        return world.ToString(Formatting.None) != before;
+    }
+
+    private async Task ApplyWorldRulesAsync(GameServer s)
+    {
+        if (Chosen(s, "wrPreset").Length == 0 && !HasOwnRules(s)) return;
+        // A new server has no world yet; the rules are applied from its second start on.
+        if (WorldFile(s) is not { } file) return;
+        var root = WorldRules.ReadObject(file);
+        if (!EditWorld(s, root)) return;
+
+        var updater = Path.Combine(s.InstallPath, "R5WorldDescriptionUpdater.exe");
+        if (!File.Exists(updater))
+            throw new InvalidOperationException("Windrose: R5WorldDescriptionUpdater.exe is missing, so the world rules cannot be changed. Update the server or set the rule fields to 'Unchanged'.");
+
+        var original = await File.ReadAllBytesAsync(file);
+        WorldRules.Write(file, root);
+        var ok = false;
+        try
+        {
+            using var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(updater)
+            {
+                ArgumentList = { file }, WorkingDirectory = s.InstallPath,
+                UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true,
+            })!;
+            process.StandardInput.Close();
+            using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(3));
+            try { await process.WaitForExitAsync(timeout.Token); ok = process.ExitCode == 0; }
+            catch (OperationCanceledException) { process.Kill(true); }
+        }
+        finally
+        {
+            if (!ok) await File.WriteAllBytesAsync(file, original);
+        }
+        if (!ok)
+            throw new InvalidOperationException("Windrose: the world rules could not be written into the world (R5WorldDescriptionUpdater failed). The world was not changed.");
+    }
+
     public override async Task PreStartAsync(GameServer s)
     {
+        await ApplyWorldRulesAsync(s);
         var path = DescriptionFile(s);
         // First start: the server writes the file itself (with a new world and invite code). WGS's settings are
         // written on the next start.
@@ -150,6 +303,19 @@ public class WindRosePlugin : GamePluginBase
             Description = "Invite code connections. EU also covers North America. All players should use the same region.",
         });
         fields.Add(new() { Key = "extraArgs", Label = "Extra arguments", FieldType = ConfigFieldType.Text, DefaultValue = "" });
+        ConfigField Choice(string key, string label, string[] options, string description = "") => new()
+        {
+            Key = key, Label = label, FieldType = ConfigFieldType.Dropdown, DefaultValue = Unchanged,
+            Options = [Unchanged, .. options], Description = description,
+        };
+        fields.Add(Choice("wrPreset", "World difficulty preset", ["Easy", "Medium", "Hard"],
+            "For the world the server loads. World rules take effect from the second start of a new server. Use either a preset or your own rules below."));
+        fields.Add(Choice("wrCombat", "Combat difficulty", ["Easy", "Normal", "Hard"], "Boss fights and how aggressive enemies are."));
+        foreach (var m in Multipliers)
+            fields.Add(new() { Key = m.Key, Label = m.Label, FieldType = ConfigFieldType.Text, DefaultValue = "",
+                Description = FormattableString.Invariant($"{m.Min} to {m.Max}. Empty = the world keeps its value.") });
+        foreach (var w in Switches)
+            fields.Add(Choice(w.Key, w.Label, ["On", "Off"], w.Key == "wrImmersive" ? "On = no points of interest marked on the map." : ""));
         return fields;
     }
 }

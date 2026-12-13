@@ -270,7 +270,16 @@ public class LocalServerBackend : IServerBackend
             var newInstall = !File.Exists(executable);
             var branch = server.GameSpecificSettings.TryGetValue("steamBranch", out var b) && !string.IsNullOrWhiteSpace(b)
                 ? b : plugin.SteamBranch;
-            await _steamCmd.InstallOrUpdateAsync(server.Id, plugin.SteamAppId, server.InstallPath, login, password, branch, branch == plugin.SteamBranch ? plugin.SteamBranchPassword : null, validate);
+            var ownerFiles = OwnerFileGuard.Capture(server.InstallPath, plugin.OwnerFiles);
+            var steamDone = false;
+            try
+            {
+                await _steamCmd.InstallOrUpdateAsync(server.Id, plugin.SteamAppId, server.InstallPath, login, password, branch, branch == plugin.SteamBranch ? plugin.SteamBranchPassword : null, validate);
+                steamDone = true;
+            }
+            // Also after a failed run: Steam may already have replaced a file.
+            finally { ownerFiles.Restore(validate && steamDone, msg => log?.Report(msg)); }
+            if (newInstall) OwnerFileGuard.MarkShipped(server.InstallPath, plugin.OwnerFiles);
             var isUpdate = server.Status != ServerStatus.NotInstalled;
             if (isUpdate)
                 await plugin.PostUpdateAsync(server, msg => log?.Report(msg));

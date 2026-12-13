@@ -274,6 +274,35 @@ public partial class ServerViewModel : BaseViewModel, IDisposable
                                     || HasThunderstore;
     public bool HasMinecraftSupport => !string.IsNullOrEmpty(Plugin?.MinecraftFlavor);
 
+    // ── World import ──────────────────────────────────────────────────────────
+    public bool HasWorldImport => Plugin is IWorldImportPlugin;
+    public string WorldImportHelp => (Plugin as IWorldImportPlugin)?.WorldImportHelp ?? "";
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasWorldImportStatus))]
+    private string _worldImportStatus = string.Empty;
+    public bool HasWorldImportStatus => WorldImportStatus.Length > 0;
+
+    [RelayCommand]
+    private void ImportWorld()
+    {
+        if (Plugin is not IWorldImportPlugin import) return;
+        if (!IsStopped || !Directory.Exists(Server.InstallPath))
+        {
+            WorldImportStatus = "❌ Install the server and stop it first.";
+            return;
+        }
+        var dlg = new Microsoft.Win32.OpenFileDialog { Title = "Import world", Filter = import.WorldImportFilter };
+        if (Directory.Exists(import.ClientSaveDirectory)) dlg.InitialDirectory = import.ClientSaveDirectory;
+        if (dlg.ShowDialog() != true) return;
+        try
+        {
+            WorldImportStatus = "✅ " + import.ImportWorld(Server, dlg.FileName);
+            AppendLog("[WGS] " + WorldImportStatus[2..], ConsoleMessageType.System);
+        }
+        catch (Exception ex) { WorldImportStatus = "❌ " + ex.Message; }
+    }
+
     // ── Thunderstore mods ─────────────────────────────────────────────────────
     public bool HasThunderstore => Plugin is IThunderstorePlugin;
 
@@ -2785,8 +2814,14 @@ public partial class PluginFieldVm : CommunityToolkit.Mvvm.ComponentModel.Observ
         get => _server.GameSpecificSettings.TryGetValue(Field.Key, out var v) ? v : Field.DefaultValue;
         set
         {
+            if (value is null) return;   // a combo box reports "nothing selected" while its list is rebuilt
             _server.GameSpecificSettings[Field.Key] = value;
             OnPropertyChanged();
         }
     }
+
+    public bool IsChoice => Field.FieldType == WGS.Games.ConfigFieldType.Dropdown && Field.Options is { Length: > 0 };
+    public bool IsText => !IsChoice;
+    /// <summary>The field's options, and a value typed earlier that is not one of them so it stays visible.</summary>
+    public IReadOnlyList<string> Choices => Field.Options is not { } options ? [] : options.Contains(Value) ? options : [.. options, Value];
 }

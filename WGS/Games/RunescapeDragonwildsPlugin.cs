@@ -14,7 +14,7 @@ namespace WGS.Games;
 // style wiki page (dragonwilds.runescape.wiki/w/Dedicated_Servers), cross-checked against the
 // published darkharasho/WindowsGSM.RunescapeDragonwilds plugin for the executable-path and
 // working-INI-key details neither wiki page spells out precisely.
-public class RunescapeDragonwildsPlugin : GamePluginBase
+public class RunescapeDragonwildsPlugin : GamePluginBase, IWorldImportPlugin
 {
     public override string GameId          => "runescapedragonwilds";
     public override string GameName        => "RuneScape: Dragonwilds";
@@ -98,6 +98,41 @@ public class RunescapeDragonwildsPlugin : GamePluginBase
             lines.Insert(insertAt++, $"{key}={value}");
 
         await File.WriteAllLinesAsync(iniPath, lines);
+    }
+
+    // Jagex's dedicated server guide: world settings (Standard, Custom, Creative...) are chosen when the world is made
+    // in the game; the .sav file is then copied to the server, which loads the latest .sav in its Savegames folder.
+    public string WorldImportHelp =>
+        "World rules (Standard, Custom, Creative...) are chosen when a world is made in the game. Make the world in the game, " +
+        "close the game, then import its .sav file here. The server's current world is moved to Savegames-replaced, not deleted.";
+    public string WorldImportFilter => "Dragonwilds world|*.sav";
+    public string ClientSaveDirectory => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RSDragonwilds", "Saved", "SaveGames");
+
+    private static string ServerSaveDirectory(GameServer s) => Path.Combine(s.InstallPath, "RSDragonwilds", "Saved", "Savegames");
+
+    public string ImportWorld(GameServer server, string sourceFile)
+    {
+        if (!File.Exists(sourceFile) || !sourceFile.EndsWith(".sav", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Choose a .sav world file.");
+        var saves = ServerSaveDirectory(server);
+        if (Path.GetFullPath(sourceFile).StartsWith(Path.GetFullPath(saves) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("That file is already in this server's Savegames folder. Choose the file from the game's own save folder.");
+
+        Directory.CreateDirectory(saves);
+        var old = Directory.GetFiles(saves);
+        var kept = "";
+        if (old.Length > 0)
+        {
+            var folder = Path.Combine(server.InstallPath, "RSDragonwilds", "Saved", "Savegames-replaced", DateTime.Now.ToString("yyyyMMdd-HHmmss-fff"));
+            Directory.CreateDirectory(folder);
+            foreach (var file in old) File.Move(file, Path.Combine(folder, Path.GetFileName(file)));
+            kept = " The previous world is in " + folder + ".";
+        }
+        var target = Path.Combine(saves, Path.GetFileName(sourceFile));
+        File.Copy(sourceFile, target, overwrite: true);
+        File.SetLastWriteTime(target, DateTime.Now);
+        return $"World '{Path.GetFileNameWithoutExtension(sourceFile)}' imported. Start the server to load it." + kept;
     }
 
     public override Dictionary<string, string> GetDefaultSettings() => new()

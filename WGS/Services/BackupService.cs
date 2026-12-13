@@ -699,7 +699,9 @@ public class BackupService
             "ark"              => [Path.Combine(server.InstallPath, "ShooterGame", "Saved")],
             "arksa"            => [Path.Combine(server.InstallPath, "ShooterGame", "Saved")],
             "dayz"             => [Path.Combine(server.InstallPath, "mpmissions")],
-            "vrising"          => [Path.Combine(server.InstallPath, "VRisingServer_Data", "StreamingAssets", "Settings"),
+            // The server is started with -persistentDataPath <install>\Saves: worlds and the owner's settings are there.
+            "vrising"          => [Path.Combine(server.InstallPath, "Saves"),
+                                   Path.Combine(server.InstallPath, "VRisingServer_Data", "StreamingAssets", "Settings"),
                                    Path.Combine(server.InstallPath, "save-data")],
             // Worlds are in the user profile, not in the install folder. Only the server's own folders: SaveGames also
             // holds the saves of someone who plays the game on this PC.
