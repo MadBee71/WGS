@@ -226,7 +226,39 @@ public class ConfigService
         WriteAtomic(SettingsFile, JsonConvert.SerializeObject(d, Formatting.Indented));
     }
 
+    /// <summary>The last list that had servers in it, written next to servers.json on every save of a non-empty list and
+    /// never replaced by an empty one. Only removing the last server on purpose deletes it, so while it exists, an empty,
+    /// missing or unreadable servers.json is damage and not a choice.</summary>
+    private string GoodFile => Path.Combine(AppDataPath, "servers.good.json");
+
     public List<GameServer> LoadServers()
+    {
+        var list = LoadServersCore();
+        if (list.Count > 0) return list;
+        try
+        {
+            var good = TryParseServers(GoodFile);
+            if (good == null) return list;
+            lock (ServersLock)
+            {
+                if (File.Exists(ServersFile) && new FileInfo(ServersFile).Length > 2)
+                {
+                    Directory.CreateDirectory(HistoryDir);
+                    File.Copy(ServersFile, Path.Combine(HistoryDir, $"servers-replaced-{DateTime.Now:yyyyMMdd-HHmmss}.json"), overwrite: true);
+                    Prune(HistoryDir, "servers-replaced-*.json", 10);
+                }
+                WriteAtomic(ServersFile, File.ReadAllText(GoodFile));
+            }
+            LogListEvent($"load: servers.json was empty, missing or unreadable; {good.Count} server(s) restored from servers.good.json (saved {File.GetLastWriteTime(GoodFile):yyyy-MM-dd HH:mm:ss})");
+            LoadWarning = $"The server list was empty, missing or unreadable, so WGS put your last known list back: {good.Count} server(s), " +
+                          $"from the copy it saved at {File.GetLastWriteTime(GoodFile):d.M.yyyy HH:mm}. Check that they are all there. " +
+                          "If you removed them yourself on purpose, remove them again in WGS.";
+            return good;
+        }
+        catch { return list; }
+    }
+
+    private List<GameServer> LoadServersCore()
     {
         // Primary file missing or empty → try the atomic backup (.bak) left by File.Replace
         if (!File.Exists(ServersFile) || new FileInfo(ServersFile).Length == 0)
@@ -235,11 +267,17 @@ public class ConfigService
             if (File.Exists(bak) && new FileInfo(bak).Length > 0)
                 try { File.Copy(bak, ServersFile, overwrite: true); } catch { }
         }
-        if (!File.Exists(ServersFile)) return [];
+        if (!File.Exists(ServersFile))
+        {
+            LogListEvent("load: servers.json does not exist");
+            WarnIfHistoryHasServers();
+            return [];
+        }
         try
         {
             var list = JsonConvert.DeserializeObject<List<GameServer>>(File.ReadAllText(ServersFile));
             if (list?.Count > 0) return list;
+            LogListEvent($"load: servers.json holds an empty list ({new FileInfo(ServersFile).Length} bytes, written {File.GetLastWriteTime(ServersFile):yyyy-MM-dd HH:mm:ss})");
             WarnIfHistoryHasServers();
             return [];
         }
@@ -260,10 +298,42 @@ public class ConfigService
             if (copy == null) return;
             LoadWarning = $"The server list is empty, but WGS has an earlier copy with servers in it: {copy.FullName} " +
                           $"(saved {copy.LastWriteTime:d.M.yyyy HH:mm}). If you did not remove them yourself, close WGS and copy that file over " +
-                          $"{ServersFile}. Do not start any server before that.";
+                          $"{ServersFile}. Do not start any server before that. (Or, with WGS open, use 'Find servers in folders' on the empty server screen: it brings the servers back from the copies.)";
         }
         catch { }
     }
+
+    /// <summary>Every server WGS has ever had a copy of (the daily and before-empty copies, the config snapshots and the
+    /// .bak), newest copy first, one entry per install folder. Used to bring a server back with its own settings.</summary>
+    public List<GameServer> KnownEarlierServers()
+    {
+        var result = new List<GameServer>();
+        try
+        {
+            var files = new List<FileInfo>();
+            if (Directory.Exists(HistoryDir))
+                files.AddRange(new DirectoryInfo(HistoryDir).GetFiles("servers-*.json")
+                    .Where(f => !f.Name.StartsWith("servers-unreadable-", StringComparison.Ordinal)));
+            var snapshots = Path.Combine(AppDataPath, "wgs_config_backups");
+            if (Directory.Exists(snapshots))
+                foreach (var d in new DirectoryInfo(snapshots).GetDirectories())
+                {
+                    var f = new FileInfo(Path.Combine(d.FullName, "servers.json"));
+                    if (f.Exists) files.Add(f);
+                }
+            var bak = new FileInfo(ServersFile + ".bak");
+            if (bak.Exists) files.Add(bak);
+            foreach (var f in files.OrderByDescending(f => f.LastWriteTimeUtc))
+                foreach (var s in TryParseServers(f.FullName) ?? [])
+                    if (!string.IsNullOrWhiteSpace(s.InstallPath) && !result.Any(r => SamePath(r.InstallPath, s.InstallPath)))
+                        result.Add(s);
+        }
+        catch { }
+        return result;
+    }
+
+    public static bool SamePath(string a, string b)
+        => string.Equals(a.TrimEnd('\\', '/'), b.TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Set when servers.json could not be read at load: what WGS did about it (the unreadable file is kept, and
     /// an older copy was used if there was one). The window shows it once; null when everything loaded normally.</summary>
@@ -334,15 +404,49 @@ public class ConfigService
         }
     }
 
-    public void SaveServers(IEnumerable<GameServer> servers)
+    /// <summary>Saves the server list. An empty list does not replace a file that has servers in it unless
+    /// <paramref name="allowEmpty"/> is set, which only removing the last server on purpose does: twice an empty list
+    /// has been written over a user's servers for a reason nobody has found yet, and an empty list is never worth that.</summary>
+    public void SaveServers(IEnumerable<GameServer> servers, bool allowEmpty = false)
     {
         var list = servers.ToList();
         var json = JsonConvert.SerializeObject(list, Formatting.Indented);
         lock (ServersLock)
         {
+            if (list.Count == 0 && !allowEmpty && FileHasServers(ServersFile))
+            {
+                LogListEvent("save REFUSED: the list in memory is empty but servers.json has servers\n" + Environment.StackTrace);
+                return;
+            }
+            if (list.Count == 0 && FileHasServers(ServersFile)) LogListEvent("save: the last server was removed, an empty list is written (allowed)");
             ArchiveServersBeforeSave(list.Count);
             WriteAtomic(ServersFile, json);
+            if (list.Count > 0) { try { WriteAtomic(GoodFile, json); } catch { } }
+            else { try { File.Delete(GoodFile); } catch { } }   // the last server was removed on purpose
         }
+    }
+
+    private static bool FileHasServers(string path)
+    {
+        try { return File.Exists(path) && Newtonsoft.Json.Linq.JArray.Parse(File.ReadAllText(path)).Count > 0; }
+        catch { return false; }
+    }
+
+    private string? _lastListEvent;
+
+    /// <summary>One line per event in WGS_Data\servers_events.log, so that the next time the list is lost the log says
+    /// when and from where. An event that repeats unchanged is written once.</summary>
+    private void LogListEvent(string message)
+    {
+        try
+        {
+            if (message == _lastListEvent) return;
+            _lastListEvent = message;
+            var path = Path.Combine(AppDataPath, "servers_events.log");
+            if (File.Exists(path) && new FileInfo(path).Length > 200_000) File.Delete(path);
+            File.AppendAllText(path, $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] pid {Environment.ProcessId} {Environment.ProcessPath}: {message}{Environment.NewLine}");
+        }
+        catch { }
     }
 
     /// <summary>Keeps the previous servers.json before it is replaced: always when the new list is empty but the old one
@@ -367,6 +471,12 @@ public class ConfigService
             if (old.Count == 0) return;
 
             Directory.CreateDirectory(HistoryDir);
+            if (newCount > 0 && newCount < old.Count)
+            {
+                // Fewer servers than the file has: keep the longer list before it goes (removing a server is normal, losing several is not).
+                File.Copy(ServersFile, Path.Combine(HistoryDir, $"servers-before-shrink-{DateTime.Now:yyyyMMdd-HHmmss}.json"), overwrite: true);
+                Prune(HistoryDir, "servers-before-shrink-*.json", 10);
+            }
             if (newCount == 0)
             {
                 File.Copy(ServersFile, Path.Combine(HistoryDir, $"servers-before-empty-{DateTime.Now:yyyyMMdd-HHmmss}.json"), overwrite: true);

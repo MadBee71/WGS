@@ -876,6 +876,99 @@ public partial class MainViewModel : BaseViewModel
     [RelayCommand]
     private void CloseAddDialog() => ShowAddDialog = false;
 
+    /// <summary>Server folders that exist but are not in the list. Looks in the default install folder, in the install
+    /// folders of earlier copies of the list, and in a folder the user picks.</summary>
+    private List<(string Dir, IGamePlugin Plugin)> FindUnlistedServerFolders(string? extraRoot)
+    {
+        var found = new List<(string, IGamePlugin)>();
+        void AddDir(string dir, IGamePlugin plugin)
+        {
+            if (!System.IO.Directory.Exists(dir)) return;
+            if (!System.IO.Directory.EnumerateFileSystemEntries(dir).Any()) return;
+            if (Servers.Any(v => ConfigService.SamePath(v.Server.InstallPath, dir))) return;
+            if (found.Any(f => ConfigService.SamePath(f.Item1, dir))) return;
+            found.Add((dir, plugin));
+        }
+        void Scan(string root)
+        {
+            if (!System.IO.Directory.Exists(root)) return;
+            var self = GameRegistry.Get(System.IO.Path.GetFileName(root.TrimEnd('\\', '/')));
+            var parent = GameRegistry.Get(System.IO.Path.GetFileName(System.IO.Path.GetDirectoryName(root.TrimEnd('\\', '/')) ?? ""));
+            if (self != null) { foreach (var d in System.IO.Directory.GetDirectories(root)) AddDir(d, self); return; }
+            if (parent != null) { AddDir(root, parent); return; }
+            foreach (var g in System.IO.Directory.GetDirectories(root))
+                if (GameRegistry.Get(System.IO.Path.GetFileName(g)) is { } plugin)
+                    foreach (var d in System.IO.Directory.GetDirectories(g)) AddDir(d, plugin);
+        }
+        try { Scan(_config.DefaultInstallRoot); } catch { }
+        foreach (var s in _config.KnownEarlierServers())
+            if (GameRegistry.Get(s.GameId) is { } p) AddDir(s.InstallPath, p);
+        if (!string.IsNullOrEmpty(extraRoot)) try { Scan(extraRoot); } catch { }
+        return found;
+    }
+
+    [RelayCommand]
+    private void FindServersInFolders()
+    {
+        string? extra = null;
+        var found = FindUnlistedServerFolders(null);
+        if (found.Count == 0)
+        {
+            var ask = System.Windows.MessageBox.Show(
+                "WGS found no server folders that are missing from the list in its own install folder or in its earlier copies of the list.\n\n" +
+                "Do you want to pick another folder to look in? Pick the folder that holds the game folders, a game folder, or one server folder.",
+                "Find servers in folders", System.Windows.MessageBoxButton.YesNo, System.Windows.MessageBoxImage.Question);
+            if (ask != System.Windows.MessageBoxResult.Yes) return;
+            using var dlg = new System.Windows.Forms.FolderBrowserDialog { Description = "Select the folder to look for servers in", UseDescriptionForTitle = true };
+            if (dlg.ShowDialog() != System.Windows.Forms.DialogResult.OK) return;
+            extra = dlg.SelectedPath;
+            found = FindUnlistedServerFolders(extra);
+            if (found.Count == 0)
+            {
+                System.Windows.MessageBox.Show("No server folders that are missing from the list were found there.", "Find servers in folders",
+                    System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Information);
+                return;
+            }
+        }
+
+        var earlier = _config.KnownEarlierServers();
+        var lines = found.Select(f =>
+            $"  {f.Plugin.GameName}: {f.Dir}" + (earlier.Any(e => ConfigService.SamePath(e.InstallPath, f.Dir)) ? "  (settings from an earlier copy)" : "  (default settings)"));
+        var confirm = System.Windows.MessageBox.Show(
+            $"WGS found {found.Count} server folder(s) that are not in the list:\n\n{string.Join("\n", lines)}\n\n" +
+            "Add them to the list? Servers with an earlier copy get their own settings back; the others get the game's default settings and free ports, " +
+            "so check the name, ports and settings before you start them. Nothing in the folders is changed.",
+            "Find servers in folders", System.Windows.MessageBoxButton.YesNo, System.Windows.MessageBoxImage.Question);
+        if (confirm != System.Windows.MessageBoxResult.Yes) return;
+
+        ServerViewModel? last = null;
+        foreach (var (dir, plugin) in found)
+        {
+            var srv = earlier.FirstOrDefault(e => ConfigService.SamePath(e.InstallPath, dir));
+            if (srv == null)
+            {
+                var name = System.IO.Path.GetFileName(dir.TrimEnd('\\', '/'));
+                var (gp, qp, sp) = AllocatePorts(plugin.DefaultPort, plugin.DefaultQueryPort, plugin.DefaultSteamPort);
+                srv = new GameServer
+                {
+                    GameId = plugin.GameId, DisplayName = name, ServerName = name, InstallPath = dir,
+                    ServerPort = gp, QueryPort = qp, SteamPort = sp, MaxPlayers = plugin.DefaultMaxPlayers,
+                    GameSpecificSettings = plugin.GetDefaultSettings(),
+                };
+            }
+            else if (Servers.Any(v => v.Server.Id == srv.Id)) srv.Id = Guid.NewGuid().ToString();
+            srv.Status = ServerStatus.Stopped;
+            srv.AutoStart = false;   // nothing starts by itself right after a restore
+            var vm = MakeVm(srv);
+            vm.ServerNumber = Servers.Count + 1;
+            Servers.Add(vm);
+            last = vm;
+        }
+        if (last != null) SelectedServer = last;
+        Save();
+        RefreshCounts();
+    }
+
     [RelayCommand]
     private void ConfirmAddServer()
     {
@@ -1063,7 +1156,7 @@ public partial class MainViewModel : BaseViewModel
         vm.Dispose();
         Servers.Remove(vm);
         if (SelectedServer == vm) SelectedServer = Servers.FirstOrDefault();
-        Save();
+        SaveServerList(allowEmpty: Servers.Count == 0);   // removing the last server is the one case where an empty list is meant
         RefreshCounts();
     }
 
@@ -1500,7 +1593,9 @@ public partial class MainViewModel : BaseViewModel
     private readonly Dictionary<string, string> _rconPasswords = [];
 
     [RelayCommand]
-    public void Save()
+    public void Save() => SaveServerList(allowEmpty: false);
+
+    private void SaveServerList(bool allowEmpty)
     {
         // In service mode the service records each running server's PID in servers.json (so a restarted service can
         // reattach) and any RCON password it created at start. This window's copies are older: writing them back as
@@ -1525,7 +1620,7 @@ public partial class MainViewModel : BaseViewModel
             }
             catch { }
         }
-        _config.SaveServers(Servers.Select(v => v.Server));
+        _config.SaveServers(Servers.Select(v => v.Server), allowEmpty);
     }
 
     private System.Timers.Timer? _serviceStateTimer;
