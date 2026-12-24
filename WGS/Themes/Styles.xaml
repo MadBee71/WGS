@@ -199,7 +199,13 @@
                         <ColumnDefinition Width="*"/>
                         <ColumnDefinition Width="28"/>
                     </Grid.ColumnDefinitions>
-                    <ContentPresenter Grid.Column="0"
+                    <TextBox x:Name="PART_EditableTextBox" Grid.Column="0" Visibility="Collapsed"
+                             Background="Transparent" BorderThickness="0" Margin="{TemplateBinding Padding}"
+                             Padding="0" VerticalAlignment="Center" HorizontalAlignment="Stretch"
+                             Foreground="{TemplateBinding Foreground}" CaretBrush="{TemplateBinding Foreground}"
+                             FontFamily="{TemplateBinding FontFamily}" FontSize="{TemplateBinding FontSize}"
+                             IsReadOnly="{Binding IsReadOnly, RelativeSource={RelativeSource TemplatedParent}}"/>
+                    <ContentPresenter x:Name="cp" Grid.Column="0"
                                       Content="{TemplateBinding SelectionBoxItem}"
                                       ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"
                                       ContentTemplateSelector="{TemplateBinding ItemTemplateSelector}"
@@ -211,7 +217,7 @@
                     <Path Grid.Column="1" Data="M 0 0 L 4 4 L 8 0 Z"
                           Fill="{StaticResource TextSecondaryBrush}"
                           VerticalAlignment="Center" HorizontalAlignment="Center"/>
-                    <ToggleButton Grid.Column="0" Grid.ColumnSpan="2"
+                    <ToggleButton x:Name="tgl" Grid.Column="0" Grid.ColumnSpan="2"
                                   Focusable="False" IsChecked="{Binding IsDropDownOpen, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}"
                                   Background="Transparent" BorderThickness="0" Cursor="Hand">
                         <ToggleButton.Template>
@@ -241,6 +247,12 @@
         <ControlTemplate.Triggers>
             <Trigger Property="IsDropDownOpen" Value="True">
                 <Setter TargetName="bd" Property="BorderBrush" Value="{StaticResource AccentBlueBrush}"/>
+            </Trigger>
+            <Trigger Property="IsEditable" Value="True">
+                <Setter TargetName="PART_EditableTextBox" Property="Visibility" Value="Visible"/>
+                <Setter TargetName="cp" Property="Visibility" Value="Collapsed"/>
+                <Setter TargetName="tgl" Property="Grid.Column" Value="1"/>
+                <Setter TargetName="tgl" Property="Grid.ColumnSpan" Value="1"/>
             </Trigger>
         </ControlTemplate.Triggers>
     </ControlTemplate>

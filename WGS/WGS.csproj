@@ -6,10 +6,10 @@
     <UseWindowsForms>true</UseWindowsForms>
     <RootNamespace>WGS</RootNamespace>
     <AssemblyName>WindowsGameServer</AssemblyName>
-    <Version>1.5.59</Version>
-    <AssemblyVersion>1.5.59</AssemblyVersion>
-    <FileVersion>1.5.59</FileVersion>
-    <InformationalVersion>1.5.59</InformationalVersion>
+    <Version>1.5.60</Version>
+    <AssemblyVersion>1.5.60</AssemblyVersion>
+    <FileVersion>1.5.60</FileVersion>
+    <InformationalVersion>1.5.60</InformationalVersion>
     <ApplicationIcon>favicon.ico</ApplicationIcon>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>

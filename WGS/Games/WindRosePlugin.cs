@@ -305,7 +305,7 @@ public class WindRosePlugin : GamePluginBase
         fields.Add(new() { Key = "extraArgs", Label = "Extra arguments", FieldType = ConfigFieldType.Text, DefaultValue = "" });
         ConfigField Choice(string key, string label, string[] options, string description = "") => new()
         {
-            Key = key, Label = label, FieldType = ConfigFieldType.Dropdown, DefaultValue = Unchanged,
+            Key = key, Label = label, FieldType = ConfigFieldType.Dropdown, DefaultValue = Unchanged, Strict = true,
             Options = [Unchanged, .. options], Description = description,
         };
         fields.Add(Choice("wrPreset", "World difficulty preset", ["Easy", "Medium", "Hard"],

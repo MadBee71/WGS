@@ -177,7 +177,7 @@ public class VRisingPlugin : GamePluginBase, IA2SQueryPlugin
         ]);
         ConfigField Choice(string key, string label, string[] options, string description = "") => new()
         {
-            Key = key, Label = label, FieldType = ConfigFieldType.Dropdown, DefaultValue = NotSet,
+            Key = key, Label = label, FieldType = ConfigFieldType.Dropdown, DefaultValue = NotSet, Strict = true,
             Options = [NotSet, .. options], Description = description,
         };
         fields.Add(Choice("vrPreset", "Game settings preset", Presets,

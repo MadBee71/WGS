@@ -74,6 +74,7 @@ public class ArkSurvivalAscendedPlugin : GamePluginBase, IWipePlugin, IA2SQueryP
         var fields = BaseFields();
         fields.Add(new() { Key = "mapName", Label = "Map", FieldType = ConfigFieldType.Dropdown,
             DefaultValue = "TheIsland_WP",
+            Description = "Pick a map from the list, or type the name of any other map (for example a mod map).",
             Options = ["TheIsland_WP", "ScorchedEarth_WP", "Aberration_WP", "Extinction_WP", "Genesis_WP", "Gen2_WP", "Svartalfheim_WP"] });
         return fields;
     }

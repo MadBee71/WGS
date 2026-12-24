@@ -2820,8 +2820,14 @@ public partial class PluginFieldVm : CommunityToolkit.Mvvm.ComponentModel.Observ
         }
     }
 
-    public bool IsChoice => Field.FieldType == WGS.Games.ConfigFieldType.Dropdown && Field.Options is { Length: > 0 };
-    public bool IsText => !IsChoice;
+    private bool HasOptions => Field.FieldType == WGS.Games.ConfigFieldType.Dropdown && Field.Options is { Length: > 0 };
+    /// <summary>A fixed list: only the listed values are valid.</summary>
+    public bool IsChoice => HasOptions && Field.Strict;
+    /// <summary>A list of suggestions with a text box: the listed values can be picked, anything else can be typed (custom map, game mode...).</summary>
+    public bool IsSuggest => HasOptions && !Field.Strict;
+    public bool IsText => !HasOptions;
+    /// <summary>Shown under a suggestion list that has no description of its own, so it is clear that a value can be typed.</summary>
+    public string SuggestHint => IsSuggest && string.IsNullOrWhiteSpace(Field.Description) ? "Pick a value from the list, or type your own." : string.Empty;
     /// <summary>The field's options, and a value typed earlier that is not one of them so it stays visible.</summary>
     public IReadOnlyList<string> Choices => Field.Options is not { } options ? [] : options.Contains(Value) ? options : [.. options, Value];
 }

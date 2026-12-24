@@ -156,6 +156,9 @@ public class ConfigField
     public ConfigFieldType FieldType { get; set; } = ConfigFieldType.Text;
     public string DefaultValue { get; set; } = string.Empty;
     public string[]? Options { get; set; }
+    /// <summary>Dropdown only: true when the options are the only valid values (a fixed list). False (default) means the
+    /// options are suggestions and any other value can be typed, e.g. a custom map or game mode.</summary>
+    public bool Strict { get; set; }
     public int Min { get; set; }
     public int Max { get; set; }
 }

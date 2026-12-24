@@ -616,10 +616,19 @@
                                                           SelectedItem="{Binding Value, Mode=TwoWay}"
                                                           Style="{StaticResource DarkComboBox}"
                                                           Visibility="{Binding IsChoice, Converter={StaticResource BoolToVis}}"/>
+                                                <ComboBox ItemsSource="{Binding Choices, Mode=OneTime}"
+                                                          IsEditable="True"
+                                                          Text="{Binding Value, UpdateSourceTrigger=PropertyChanged}"
+                                                          Style="{StaticResource DarkComboBox}"
+                                                          Visibility="{Binding IsSuggest, Converter={StaticResource BoolToVis}}"/>
                                                 <TextBlock Text="{Binding Field.Description}" FontSize="10"
                                                            Foreground="{StaticResource TextMutedBrush}" Margin="0,3,0,0"
                                                            TextWrapping="Wrap"
                                                            Visibility="{Binding Field.Description, Converter={StaticResource StringToVis}}"/>
+                                                <TextBlock Text="{Binding SuggestHint}" FontSize="10"
+                                                           Foreground="{StaticResource TextMutedBrush}" Margin="0,3,0,0"
+                                                           TextWrapping="Wrap"
+                                                           Visibility="{Binding SuggestHint, Converter={StaticResource StringToVis}}"/>
                                             </StackPanel>
                                         </DataTemplate>
                                     </ItemsControl.ItemTemplate>
