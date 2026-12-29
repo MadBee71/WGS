@@ -1,5 +1,6 @@
 using System.IO;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.RegularExpressions;
 using Microsoft.Data.Sqlite;
 using WGS.Models;
@@ -17,8 +18,27 @@ public class ProjectZomboidPlugin : GamePluginBase, IWorkshopPlugin, IA2SQueryPl
     public override int    WorkshopAppId   => 108600;
 
     public string ModTargetDirectory => "mods";
-    public Task OnModDownloadedAsync(string s, string w, ulong id, string n) => GroupBHelper.OnModDownloadedAsync(s, w, id, ModTargetDirectory);
-    public Task OnModRemovedAsync(string s, string w, ulong id, string n)    => GroupBHelper.OnModRemovedAsync(s, id, ModTargetDirectory);
+    // The mod ids (mod.info) are noted when the item is downloaded: the item sits in WGS's own SteamCMD folder, which the
+    // server's start does not know about. The link in "mods" is kept as before; it needs a privilege some PCs do not
+    // grant, and nothing depends on it, so a failure there must not show up as a failed install.
+    public async Task OnModDownloadedAsync(string s, string w, ulong id, string n)
+    {
+        try
+        {
+            var ids = ReadModIds(w);
+            var dir = Path.Combine(s, ModIdNotesDirectory);
+            Directory.CreateDirectory(dir);
+            File.WriteAllText(Path.Combine(dir, id + ".txt"), string.Join(Environment.NewLine, ids));
+        }
+        catch { }
+        try { await GroupBHelper.OnModDownloadedAsync(s, w, id, ModTargetDirectory); } catch { }
+    }
+    public Task OnModRemovedAsync(string s, string w, ulong id, string n)
+    {
+        try { File.Delete(Path.Combine(s, ModIdNotesDirectory, id + ".txt")); } catch { }
+        return GroupBHelper.OnModRemovedAsync(s, id, ModTargetDirectory);
+    }
+    private const string ModIdNotesDirectory = "wgs_mod_ids";
     public string BuildModArguments(IReadOnlyList<ulong> ids, string _) => string.Empty;
 
     // Project Zomboid has no standalone exe — launched via its bundled JRE.
@@ -52,7 +72,134 @@ public class ProjectZomboidPlugin : GamePluginBase, IWorkshopPlugin, IA2SQueryPl
         if (string.IsNullOrWhiteSpace(server.RconPassword) && (!ownAdminArg && !AdminExists(server) || RconOffInIni(server)))
             server.RconPassword = Convert.ToHexString(RandomNumberGenerator.GetBytes(8)).ToLowerInvariant();
         EnableRconInIni(server);
+        try { SyncWorkshopModsToIni(server); } catch { /* the server still starts; mods just stay as they were */ }
         return Task.CompletedTask;
+    }
+
+    // The Workshop tab only downloads the mods. Project Zomboid loads (and downloads, for players) only what the
+    // server's ini lists: WorkshopItems= takes Workshop ids, Mods= takes the mod ids written in each mod's
+    // mod.info (not the same thing; one Workshop item can hold several mods). WGS writes both lines from the
+    // enabled mods on every start. Entries someone typed in by hand stay; only what WGS wrote earlier and what
+    // is no longer enabled is taken out again.
+    private const string ManagedItemsKey = "__wgsPzWorkshopItems";
+    private const string ManagedModsKey  = "__wgsPzMods";
+
+    private void SyncWorkshopModsToIni(GameServer s)
+    {
+        if (!s.GameSpecificSettings.TryGetValue("__wgsWorkshopMods", out var raw)) return;
+        var items = raw.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(p => p.TrimStart('@')).Where(p => ulong.TryParse(p, out _)).Distinct().ToList();
+
+        var oldItems = SplitList(s.GameSpecificSettings.GetValueOrDefault(ManagedItemsKey));
+        var oldMods  = SplitList(s.GameSpecificSettings.GetValueOrDefault(ManagedModsKey));
+        if (items.Count == 0 && oldItems.Count == 0 && oldMods.Count == 0) return;
+
+        var mods = new List<string>();
+        foreach (var item in items)
+            foreach (var id in FindModIds(s, item))
+                if (!mods.Contains(id, StringComparer.OrdinalIgnoreCase)) mods.Add(id);
+
+        var ini = IniPath(s);
+        string text; Encoding enc; string nl;
+        if (File.Exists(ini)) text = IniFile.Read(ini, out enc, out nl);
+        else
+        {
+            // First start: the server makes its ini with every default, and keeps what is already in a file.
+            if (items.Count == 0) return;
+            Directory.CreateDirectory(Path.GetDirectoryName(ini)!);
+            text = ""; enc = new UTF8Encoding(false); nl = "\r\n";
+        }
+        var lines = text.Split('\n').Select(l => l.TrimEnd('\r')).ToList();
+        if (lines.Count > 0 && lines[^1].Length == 0) lines.RemoveAt(lines.Count - 1);
+
+        MergeLine(lines, "WorkshopItems", items, oldItems);
+        MergeLine(lines, "Mods", mods, oldMods);
+
+        IniFile.Write(ini, string.Join(nl, lines) + nl, enc);
+        s.GameSpecificSettings[ManagedItemsKey] = string.Join(";", items);
+        s.GameSpecificSettings[ManagedModsKey]  = string.Join(";", mods);
+    }
+
+    /// <summary>Reads and writes the ini in the encoding it already has (UTF-8, or Latin-1 when the bytes are not valid
+    /// UTF-8), so text someone wrote in it (comments with non-English letters) is not turned into garbage.</summary>
+    private static class IniFile
+    {
+        public static string Read(string path, out Encoding enc, out string nl)
+        {
+            var bytes = File.ReadAllBytes(path);
+            var bom = bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF;
+            try { enc = new UTF8Encoding(bom, true); var t = enc.GetString(bytes, bom ? 3 : 0, bytes.Length - (bom ? 3 : 0)); nl = t.Contains("\r\n") ? "\r\n" : "\n"; return t; }
+            catch (DecoderFallbackException) { enc = Encoding.Latin1; var t = enc.GetString(bytes); nl = t.Contains("\r\n") ? "\r\n" : "\n"; return t; }
+        }
+
+        public static void Write(string path, string text, Encoding enc)
+        {
+            IniEdit.BackupOnce(path);
+            var tmp = path + ".wgs-tmp";
+            var body = enc.GetBytes(text);
+            var pre = enc.GetPreamble();
+            var all = new byte[pre.Length + body.Length];
+            pre.CopyTo(all, 0); body.CopyTo(all, pre.Length);
+            File.WriteAllBytes(tmp, all);
+            File.Move(tmp, path, true);
+        }
+    }
+
+    private static List<string> SplitList(string? v) =>
+        (v ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
+
+    private static void MergeLine(List<string> lines, string key, List<string> wanted, List<string> previouslyManaged)
+    {
+        var idx = lines.FindLastIndex(l => l.StartsWith(key + "=", StringComparison.OrdinalIgnoreCase));
+        var current = idx >= 0 ? SplitList(lines[idx][(key.Length + 1)..]) : [];
+        var merged = current.Where(c => !previouslyManaged.Contains(c, StringComparer.OrdinalIgnoreCase)
+                                     && !wanted.Contains(c, StringComparer.OrdinalIgnoreCase)).ToList();
+        merged.AddRange(wanted);
+        var line = key + "=" + string.Join(";", merged);
+        if (idx >= 0) lines[idx] = line; else lines.Add(line);
+    }
+
+    /// <summary>The mod ids (from mod.info) inside one Workshop item. B41 keeps them in mods\Name\mod.info,
+    /// B42 also in version folders; the same id repeats there.</summary>
+    internal static List<string> FindModIds(GameServer s, string workshopItemId)
+    {
+        // 1. noted at download, 2. the server's own copy of the item (it downloads WorkshopItems itself)
+        try
+        {
+            var note = Path.Combine(s.InstallPath, ModIdNotesDirectory, workshopItemId + ".txt");
+            if (File.Exists(note))
+            {
+                var noted = File.ReadAllLines(note).Select(l => l.Trim()).Where(l => l.Length > 0).ToList();
+                if (noted.Count > 0) return noted;
+            }
+        }
+        catch { }
+        var own = ReadModIds(Path.Combine(s.InstallPath, "steamapps", "workshop", "content", "108600", workshopItemId));
+        return own.Count > 0 ? own : ReadModIds(Path.Combine(s.InstallPath, "mods", workshopItemId));
+    }
+
+    /// <summary>The ids from every mod.info below a Workshop item's folder.</summary>
+    internal static List<string> ReadModIds(string itemDir)
+    {
+        var result = new List<string>();
+        if (!Directory.Exists(itemDir)) return result;
+        IEnumerable<string> files;
+        try { files = Directory.GetFiles(itemDir, "mod.info", SearchOption.AllDirectories); } catch { return result; }
+        foreach (var f in files.OrderBy(f => f, StringComparer.OrdinalIgnoreCase))
+        {
+            string? id = null;
+            try
+            {
+                foreach (var l in File.ReadLines(f))
+                {
+                    var m = Regex.Match(l.TrimStart('\uFEFF'), @"^\s*id\s*=\s*(?<v>.+?)\s*$", RegexOptions.IgnoreCase);
+                    if (m.Success) { id = m.Groups["v"].Value; break; }
+                }
+            }
+            catch { }
+            if (!string.IsNullOrEmpty(id) && !result.Contains(id, StringComparer.OrdinalIgnoreCase)) result.Add(id);
+        }
+        return result;
     }
 
     private string IniPath(GameServer s) => Path.Combine(GetDataDirectory(s), "Server", ProfileName(s) + ".ini");
